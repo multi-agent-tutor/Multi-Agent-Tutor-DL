@@ -192,7 +192,7 @@ def test_a_retenir_borne_a_trois(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_latex_casse_repare(monkeypatch: pytest.MonkeyPatch) -> None:
     _imposer(monkeypatch, {**EXPLICATION, "exemple": "\theta est le paramètre"})
     r = ex.expliquer_slide(TEST_ID, 2, charger=_charger)
-    assert r is not None and r.explication.exemple == "\\theta est le paramètre"
+    assert r is not None and r.explication.exemple == "$\\theta$ est le paramètre"
 
 
 def test_repli_sans_llm(sans_llm: None) -> None:
@@ -273,3 +273,10 @@ def test_agent_slide_inexistante() -> None:
     etat = TutorState(course_id=COURSE_ID, slide_courante=1, question="explique la slide 40")
     sortie = ex.explainer_agent(etat)
     assert sortie["reponse"] == "La slide 40 n'existe pas dans ce cours."
+
+
+def test_formules_du_llm_delimitees_pour_katex(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#34 : une formule nue écrite par le modèle est entourée de $…$ pour le rendu KaTeX."""
+    _imposer(monkeypatch, {**EXPLICATION, "explication": r"On minimise J(\theta) = \frac{1}{2m} \sum e^2."})
+    r = ex.expliquer_slide(TEST_ID, 2, charger=_charger)
+    assert r is not None and r.explication.explication == r"On minimise $J(\theta) = \frac{1}{2m} \sum e^2$."

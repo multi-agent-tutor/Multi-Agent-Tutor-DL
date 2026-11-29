@@ -265,14 +265,19 @@ def explication_sans_llm(cours: Course, numero: int) -> Explication:
 
 
 def _nettoyer_explication(brute: Explication, numero: int) -> Explication:
-    points = [nettoyer(p) for p in brute.a_retenir if p and p.strip()][:3]
+    """LaTeX réparé et délimité par $…$ pour KaTeX (#34) : le modèle écrit les formules nues."""
+
+    def propre(texte: str) -> str:
+        return nettoyer(texte, delimiter=True)
+
+    points = [propre(p) for p in brute.a_retenir if p and p.strip()][:3]
     return Explication(
-        idee_cle=nettoyer(brute.idee_cle),
-        explication=nettoyer(brute.explication),
-        exemple=nettoyer(brute.exemple),
+        idee_cle=propre(brute.idee_cle),
+        explication=propre(brute.explication),
+        exemple=propre(brute.exemple),
         # Pas de slide précédente : un lien serait forcément inventé.
-        lien_precedente=nettoyer(brute.lien_precedente) if numero > 1 else "",
-        a_retenir=points or [nettoyer(brute.idee_cle)],
+        lien_precedente=propre(brute.lien_precedente) if numero > 1 else "",
+        a_retenir=points or [propre(brute.idee_cle)],
     )
 
 
