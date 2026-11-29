@@ -301,3 +301,14 @@ def test_grammaires_reelles_convertibles(nom: str) -> None:
     if nom == "Jugement":
         assert schema["properties"]["affirmations"]["maxItems"] == critic.MAX_AFFIRMATIONS == 8
     assert _grammaire_valide(schema)
+
+
+@pytest.mark.parametrize(("brut", "attendu"), [
+    (r'{"a": "J(\theta) = \frac{1}{2m}"}', r"J(\theta) = \frac{1}{2m}"),
+    (r'{"a": "\beta, \rho, \nabla, \neq, \alpha"}', r"\beta, \rho, \nabla, \neq, \alpha"),
+    (r'{"a": "ligne\nSuite \\theta \"x\""}', 'ligne\nSuite \\theta "x"'),
+    (r'{"a": "é \underline{x}"}', "é \\underline{x}"),
+])
+def test_reparer_echappements_latex(brut: str, attendu: str) -> None:
+    """#33 : « \\theta » non échappé ne doit plus devenir tabulation + « heta »."""
+    assert json.loads(llm.reparer_echappements(brut))["a"] == attendu

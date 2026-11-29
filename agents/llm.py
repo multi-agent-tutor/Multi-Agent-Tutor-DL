@@ -29,6 +29,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import threading
 from functools import lru_cache
 from pathlib import Path
@@ -318,6 +319,37 @@ def _extraire_json(texte: str) -> str:
     return texte[debut:fin + 1] if 0 <= debut < fin else texte
 
 
+# « \n » suivi de lettres : retour à la ligne, sauf ces commandes LaTeX courantes.
+_LATEX_EN_N = re.compile(r"(?:abla|eq|eg|ot|ewline|u|i|leq|geq|parallel|subseteq)(?![a-z])")
+_ECHAPPEMENT = re.compile(r"\\\\|\\(.)", re.DOTALL)
+
+
+def reparer_echappements(texte_json: str) -> str:
+    """Doubler les ``\\`` du LaTeX que le modèle n'a pas échappés dans son JSON (#33).
+
+    Sans cela, ``"\\theta"`` est lu comme une tabulation suivie de « heta » (de même ``\\frac``,
+    ``\\beta``, ``\\rho``, ``\\nabla``), et ``"\\alpha"`` rend le JSON invalide. Les échappements
+    corrects (``\\\\``, ``\\"``, ``\\n`` avant un mot…) sont laissés tels quels.
+    """
+
+    def corriger(m: re.Match[str]) -> str:
+        c = m.group(1)
+        if c is None:  # « \\ » déjà échappé
+            return m.group(0)
+        suite = texte_json[m.end():m.end() + 9]
+        if c in "tbfr" and suite[:1].isalpha():
+            return "\\\\" + c
+        if c == "n" and _LATEX_EN_N.match(suite):
+            return "\\\\" + c
+        if c == "u" and not re.match(r"[0-9a-fA-F]{4}", suite):
+            return "\\\\" + c
+        if c not in '"\\/bfnrtu':
+            return "\\\\" + c
+        return m.group(0)
+
+    return _ECHAPPEMENT.sub(corriger, texte_json)
+
+
 def _message_correction(erreur: ValidationError) -> str:
     """Consigne de la 2e tentative ; un JSON invalide signale en pratique une sortie coupée
     par ``max_tokens`` (la grammaire garantit sinon la syntaxe) : on demande alors plus court."""
@@ -365,7 +397,7 @@ def generer_structure(system: str, prompt: str, schema: type[T], *, max_tokens: 
     for tentative in range(2):
         texte = _brut(messages, max_tokens, schema_json)
         try:
-            return schema.model_validate_json(_extraire_json(texte))
+            return schema.model_validate_json(reparer_echappements(_extraire_json(texte)))
         except ValidationError as e:
             derniere_erreur = e
             log.info("sortie invalide (tentative %d) : %s", tentative + 1, e)
@@ -387,4 +419,5 @@ __all__ = [
     "generer_texte",
     "modele",
     "reinitialiser",
+    "reparer_echappements",
 ]

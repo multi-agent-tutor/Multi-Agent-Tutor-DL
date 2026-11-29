@@ -244,11 +244,23 @@ def test_structure_qcm() -> None:
 
 
 def test_verifier_qcm_avec_llm(monkeypatch: pytest.MonkeyPatch) -> None:
-    _imposer(monkeypatch, {"bonne_reponse_juste": True, "distracteurs_faux": True, "motif": ""})
+    _imposer(monkeypatch, {"justification": "La slide parle de la MSE.", "reponse": "A"})
     assert cr.verifier_qcm(_qcm(), "MSE") == []
-    _imposer(monkeypatch, {"bonne_reponse_juste": True, "distracteurs_faux": False,
-                           "motif": "B est aussi juste"})
-    assert cr.verifier_qcm(_qcm(), "MSE") == ["B est aussi juste"]
+    _imposer(monkeypatch, {"justification": "La slide parle de la variance.", "reponse": "C"})
+    assert cr.verifier_qcm(_qcm(), "MSE") == ["le Critic répond C et non A : La slide parle de la variance."]
+
+
+def test_verifier_qcm_ne_montre_pas_la_reponse_attendue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#33 : le Critic résout le QCM sans savoir quelle réponse est attendue."""
+    vus: list[str] = []
+
+    def generer(system: str, prompt: str, schema: type, **k: object) -> cr.VerdictQCM:
+        vus.append(prompt)
+        return cr.VerdictQCM(justification="", reponse="A")
+
+    monkeypatch.setattr(llm, "generer_structure", generer)
+    assert cr.verifier_qcm(_qcm(), "MSE") == []
+    assert "indiquée" not in vus[0] and "A. " in vus[0]
 
 
 def test_verifier_qcm_sans_llm_garde_la_structure(sans_llm: None) -> None:
@@ -259,8 +271,8 @@ def test_quiz_verifie_ecarte_les_qcm_rejetes(monkeypatch: pytest.MonkeyPatch) ->
     bon, mauvais = _qcm(), _qcm(["Vrai", "Vrai aussi", "Faux", "Faux 2"]).model_copy(
         update={"question": "Question ambiguë ?"})
     monkeypatch.setattr(qz, "generer_quiz_detaille", lambda *a, **k: qz.ResultatQuiz([bon, mauvais]))
-    verdicts = iter([{"bonne_reponse_juste": True, "distracteurs_faux": True, "motif": ""},
-                     {"bonne_reponse_juste": True, "distracteurs_faux": False, "motif": "deux bonnes"}])
+    verdicts = iter([{"justification": "", "reponse": "A"},
+                     {"justification": "deux bonnes", "reponse": "B"}])
     monkeypatch.setattr(llm, "generer_structure", lambda *a, **k: cr.VerdictQCM(**next(verdicts)))
     sortie = cr.quiz_verifie_agent(TutorState(course_id=COURSE_ID, slide_courante=2, question="quiz"))
     assert "Que minimise" in sortie["reponse"] and "ambiguë" not in sortie["reponse"]
@@ -269,7 +281,7 @@ def test_quiz_verifie_ecarte_les_qcm_rejetes(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_quiz_verifie_tout_rejete(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(qz, "generer_quiz_detaille", lambda *a, **k: qz.ResultatQuiz([_qcm()]))
-    _imposer(monkeypatch, {"bonne_reponse_juste": False, "distracteurs_faux": True, "motif": "faux"})
+    _imposer(monkeypatch, {"justification": "faux", "reponse": "D"})
     sortie = cr.quiz_verifie_agent(TutorState(course_id=COURSE_ID, slide_courante=2, question="quiz"))
     assert sortie["reponse"] == "Quiz indisponible : aucun QCM n'a passé la vérification du Critic."
     assert sortie["score_fidelite"] == 0.0

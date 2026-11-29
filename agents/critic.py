@@ -30,7 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -79,9 +79,14 @@ class Jugement(BaseModel):
 
 
 class VerdictQCM(BaseModel):
-    bonne_reponse_juste: bool
-    distracteurs_faux: bool
-    motif: str = _texte(200, "Problème en une phrase, vide si tout est correct")
+    """Le Critic résout le QCM à l'aveugle (#33) : la justification d'abord, puis sa lettre.
+
+    Les anciens booléens à double négation (« distracteurs_faux ») donnaient des verdicts
+    contradictoires avec un petit modèle : « la réponse C est correcte » et pourtant rejeté.
+    """
+
+    justification: str = _texte(200, "Ce que dit la slide sur la question, en une phrase")
+    reponse: Literal["A", "B", "C", "D"] = Field(description="La lettre du choix juste d'après la slide")
 
 
 @dataclass
@@ -354,23 +359,23 @@ def verifier_qcm(qcm: QCM, texte_slide: str = "") -> list[str]:
     if problemes or not texte_slide.strip():
         return problemes
     lettres = "ABCD"
+    # La bonne réponse attendue n'est pas montrée : le Critic répond seul, puis on compare.
     prompt = "\n".join([
         f"Slide :\n{texte_slide[:MAX_CARACTERES_SOURCES]}",
         "",
         f"Question : {qcm.question}",
         *[f"{lettres[i]}. {c}" for i, c in enumerate(qcm.choix)],
-        f"Réponse indiquée comme bonne : {lettres[qcm.bonne_reponse]}",
     ])
     try:
         verdict = llm.generer_structure(prompt_systeme("QCM"), prompt, VerdictQCM, max_tokens=TOKENS_QCM)
     except llm.LLMIndisponible as e:
         log.info("critic quiz : LLM indisponible, contrôle de structure seulement : %s", e)
         return []
-    if not verdict.bonne_reponse_juste:
-        problemes.append(verdict.motif.strip() or "la bonne réponse n'est pas appuyée par la slide")
-    if not verdict.distracteurs_faux:
-        problemes.append(verdict.motif.strip() or "un distracteur est aussi une bonne réponse")
-    return list(dict.fromkeys(problemes))
+    attendue = lettres[qcm.bonne_reponse]
+    if verdict.reponse != attendue:
+        motif = verdict.justification.strip()
+        problemes.append(f"le Critic répond {verdict.reponse} et non {attendue}" + (f" : {motif}" if motif else ""))
+    return problemes
 
 
 def quiz_verifie_agent(state: TutorState, *, charger: ChargerCours = qz.charger_cours) -> dict[str, Any]:
