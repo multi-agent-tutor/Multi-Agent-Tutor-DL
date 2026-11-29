@@ -117,6 +117,14 @@ def test_repli_extractif_si_llm_indisponible():
     assert [s.numero for s in r.sources] == [2]
 
 
+def test_repli_extractif_dans_la_langue_de_reponse():
+    def en_panne(system: str, prompt: str, *, max_tokens: int) -> str:
+        raise llm.LLMIndisponible("modèle absent")
+
+    r = AgentQA(RechercheFixe(HITS), generer=en_panne).repondre("question", COURS, langue="en")
+    assert r.reponse.startswith("Here is the most relevant passage") and "[Slide 2]" in r.reponse
+
+
 def test_question_vide():
     r = AgentQA(RechercheFixe(HITS), generer=_generer_fixe("x")).repondre("   ", COURS)
     assert r.reponse == REPONSE_HORS_COURS

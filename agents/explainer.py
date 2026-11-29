@@ -67,26 +67,23 @@ Prerequis = Callable[[str], list[str]]
 
 # --------------------------------------------------------------------------- format de sortie
 
-# Bornes de longueur : imposées par la grammaire llama.cpp (schéma JSON seulement), elles
-# évitent qu'une réponse trop bavarde dépasse ``max_tokens`` et soit tronquée.
-MAX_IDEE, MAX_EXPLICATION, MAX_EXEMPLE, MAX_LIEN, MAX_POINT = 220, 1100, 500, 300, 180
-
-
-def _texte(max_len: int, description: str) -> Any:
-    return Field(description=description, json_schema_extra={"maxLength": max_len})
+# Pas de ``maxLength`` dans le schéma : llama.cpp déroule chaque borne en autant de règles de
+# grammaire, et au-delà de quelques centaines de caractères il refuse la grammaire (« exceeds sane
+# defaults », vu en O5 avec le vrai modèle). La longueur est tenue par le prompt et ``max_tokens``.
+MAX_POINTS = 3
 
 
 class Explication(BaseModel):
     """Explication structurée d'une slide, dans l'ordre où l'étudiant la lit."""
 
-    idee_cle: str = _texte(MAX_IDEE, "L'idée principale de la slide en une phrase")
-    explication: str = _texte(MAX_EXPLICATION, "Explication adaptée au niveau de l'étudiant")
-    exemple: str = _texte(MAX_EXEMPLE, "Exemple concret ou application")
-    lien_precedente: str = _texte(MAX_LIEN, "Lien avec la slide précédente, vide s'il n'y en a pas")
+    idee_cle: str = Field(description="L'idée principale de la slide en une phrase")
+    explication: str = Field(description="Explication adaptée au niveau de l'étudiant, 3 à 5 phrases")
+    exemple: str = Field(description="Exemple concret ou application, 1 à 2 phrases")
+    lien_precedente: str = Field(description="Lien avec la slide précédente en une phrase, vide s'il n'y en a pas")
     a_retenir: list[str] = Field(
         min_length=1,
-        description="1 à 3 points à retenir",
-        json_schema_extra={"maxItems": 3, "items": {"type": "string", "maxLength": MAX_POINT}},
+        description="1 à 3 points courts à retenir",
+        json_schema_extra={"maxItems": MAX_POINTS},
     )
 
 
@@ -252,7 +249,7 @@ def explication_sans_llm(cours: Course, numero: int) -> Explication:
     """Repli extractif : la slide reformatée dans les mêmes rubriques, sans rien inventer."""
     slide = cours.slides[numero - 1]
     titre = slide.titre.strip() or f"Slide {numero}"
-    corps = _corps(slide, MAX_EXPLICATION, affichage=True).strip()
+    corps = _corps(slide, MAX_CARACTERES_SLIDE, affichage=True).strip()
     precedente = cours.slides[numero - 2] if numero > 1 else None
     lien = ""
     if precedente is not None and precedente.titre.strip():

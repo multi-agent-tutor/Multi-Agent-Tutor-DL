@@ -46,6 +46,12 @@ MAX_TOKENS = 512
 CITATION = re.compile(r"\[\s*Slides?\s*(\d+(?:\s*[,;]\s*\d+)*)\s*\]", re.IGNORECASE)
 
 LANGUES = {"fr": "français", "en": "anglais", "ar": "arabe", "mixte": "la langue de la question"}
+# Repli sans LLM : l'introduction suit la langue de réponse (O5 : un cours anglais recevait du français).
+INTRO_REPLI = {
+    "fr": "Voici le passage du cours le plus pertinent :",
+    "en": "Here is the most relevant passage of the course:",
+    "ar": "إليك المقطع الأكثر صلة من الدرس:",
+}
 
 SYSTEME = """Tu es le tuteur d'un cours. Tu réponds à la question de l'étudiant UNIQUEMENT à partir des passages du cours fournis.
 Règles :
@@ -151,7 +157,8 @@ class AgentQA:
         except llm.LLMIndisponible as e:
             log.warning("LLM indisponible, repli extractif : %s", e)
             meilleur = passages[0].chunk
-            texte = f"Voici le passage du cours le plus pertinent : {meilleur.contenu[:400]} [Slide {meilleur.numero}]"
+            intro = INTRO_REPLI.get(langue, INTRO_REPLI["fr"])
+            texte = f"{intro} {meilleur.contenu[:400]} [Slide {meilleur.numero}]"
 
         if est_refus(texte):
             return AgentResponse(agent="qa", reponse=REPONSE_HORS_COURS, sources=[])
