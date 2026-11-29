@@ -105,6 +105,25 @@ def test_get_course() -> None:
     assert r.status_code == 200 and Course.model_validate(r.json()).nombre_slides == 2
 
 
+def test_cours_deja_ingere_visible_par_toutes_les_routes(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    """#36 et #31 : un cours de data/processed (ingéré avant le démarrage) est trouvé partout."""
+    import agents.quiz as qz
+    import agents.resources as res
+
+    exemple = client.get(f"/course/{COURSE_ID}").json()
+    ingere = {**exemple, "id": "cours_ingere_test",
+              "slides": [{**s, "course_id": "cours_ingere_test", "id": f"cours_ingere_test__s{s['numero']:03d}"}
+                         for s in exemple["slides"]]}
+    (tmp_path / "cours_ingere_test").mkdir()
+    (tmp_path / "cours_ingere_test" / "course.json").write_text(json.dumps(ingere), encoding="utf-8")
+    monkeypatch.setattr(qz, "DOSSIER_PROCESSED", tmp_path)
+    monkeypatch.setattr(res, "DOSSIER_PROCESSED", tmp_path)
+    monkeypatch.setattr(res.charger_slide, "__defaults__", (tmp_path,))
+
+    assert client.get("/course/cours_ingere_test").status_code == 200
+    assert client.get("/resources", params={"slide_id": "cours_ingere_test__s002"}).status_code == 200
+
+
 def test_explain() -> None:
     r = client.get(f"/slide/{SLIDE_ID}/explain", params={"niveau": "debutant"})
     assert r.status_code == 200 and AgentResponse.model_validate(r.json()).agent == "explainer"
