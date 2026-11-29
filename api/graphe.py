@@ -110,7 +110,8 @@ def repli_qa(state: TutorState) -> dict[str, Any]:
     historique = list(sortie.get("historique", []))
     if historique and historique[-1].role == "tuteur":
         historique[-1] = Message(role="tuteur", contenu=MESSAGE_QA_INDISPONIBLE)
-    return {**sortie, "reponse": MESSAGE_QA_INDISPONIBLE, "historique": historique}
+    # Sans source (#28) : la pastille [Slide N] faisait passer ce message pour une réponse du cours.
+    return {**sortie, "reponse": MESSAGE_QA_INDISPONIBLE, "historique": historique, "sources": []}
 
 
 class AgentQAProtege:

@@ -373,7 +373,8 @@ def test_qa_repli_bouchon_si_construction_echoue(monkeypatch: pytest.MonkeyPatch
     agent, origine = tuteur.construire_agent_qa()
     assert origine == "bouchon"
     etat = TutorState(course_id=COURSE_ID, slide_courante=2, question="Que minimise-t-on ?")
-    assert agent(etat)["reponse"] == tuteur.MESSAGE_QA_INDISPONIBLE
+    sortie = agent(etat)
+    assert sortie["reponse"] == tuteur.MESSAGE_QA_INDISPONIBLE and sortie["sources"] == []
 
 
 @pytest.mark.parametrize(("valeur", "attendu"), [
@@ -659,5 +660,5 @@ def test_ask_repli_si_qa_leve_oserror(monkeypatch: pytest.MonkeyPatch) -> None:
         r = client.post("/ask", json=QUESTION)
         rep = AgentResponse.model_validate(r.json())
         assert r.status_code == 200 and rep.agent == "qa"
-        assert rep.reponse == tuteur.MESSAGE_QA_INDISPONIBLE and rep.sources[0].numero == 2
+        assert rep.reponse == tuteur.MESSAGE_QA_INDISPONIBLE and rep.sources == []  # #28
     assert appels == [QUESTION["question"]]  # indisponibilité mémorisée après le premier échec
