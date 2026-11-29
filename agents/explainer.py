@@ -223,7 +223,11 @@ def construire_prompt(cours: Course, numero: int, langue: Langue, prerequis_slid
     else:
         lignes += ["", "Slide précédente : aucune (première slide), laisse `lien_precedente` vide."]
     if numero < cours.nombre_slides:
-        lignes += ["", _bloc_slide("Slide suivante", cours.slides[numero], MAX_CARACTERES_VOISINE)]
+        # Titre seul (#29) : avec son texte, le modèle reprenait le contenu de la slide suivante
+        # (une formule) et le citait comme s'il venait de la slide expliquée.
+        suivante = cours.slides[numero]
+        lignes += ["", f"Slide suivante — [Slide {suivante.numero}] {suivante.titre.strip() or '(sans titre)'}"
+                       " (titre seul, pour situer la slide ; ne l'explique pas)"]
     if prerequis_slide:
         lignes += ["", "Prérequis déjà vus : " + ", ".join(prerequis_slide) + "."]
     if corrections:

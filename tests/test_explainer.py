@@ -103,6 +103,8 @@ def test_prompt_contient_slide_voisines_figures_et_prerequis() -> None:
     assert "Formule : \\sigma(x)" in prompt
     assert "Slide précédente — [Slide 1] Le perceptron" in prompt
     assert "Slide suivante — [Slide 3] Rétropropagation" in prompt
+    # #29 : le texte de la slide suivante n'est pas donné, seulement son titre.
+    assert "Calcul du gradient couche par couche." not in prompt
     assert "Prérequis déjà vus : perceptron." in prompt
     assert "français" in prompt
 
