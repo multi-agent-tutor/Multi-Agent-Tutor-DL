@@ -24,3 +24,7 @@ data/srs.db
 
 # --- O5 : cours déposés par les utilisateurs via POST /upload ---
 data/raw/depots/
+
+# --- A5 : frontend React/Vite (dépendances npm et build) ---
+frontend/node_modules/
+frontend/dist/

@@ -1,16 +1,21 @@
-"""Tests de l'API (A1) branchée sur le tuteur complet (O5) : une assertion par route."""
+"""Tests de l'API (A1/A3) branchée sur le tuteur complet (O5) : une assertion par route.
+
+LLM fake (voir aussi test_api_graphe.py) et modèles légers : aucun téléchargement.
+"""
 
 from __future__ import annotations
 
 import json
 import os
 
-# Modèles légers (aucun téléchargement) et pas de LLM réel : les agents passent par leurs replis.
+# Modèles légers (embeddings par hachage, reranker par mots-clés) pour le tuteur partagé d'O5.
 os.environ.setdefault("TUTEUR_MODELES", "leger")
 
 import pytest
 from fastapi.testclient import TestClient
 
+import agents.explainer as ex
+from api import graphe as tuteur
 from api.main import app
 from api.models import QCM, Ressource
 from schemas import AgentResponse, Course
@@ -19,6 +24,16 @@ client = TestClient(app)
 
 COURSE_ID = "ml_regression_lineaire_fr"
 SLIDE_ID = f"{COURSE_ID}__s002"
+
+
+@pytest.fixture(autouse=True)
+def _llm_fake(monkeypatch: pytest.MonkeyPatch) -> None:
+    """/explain et /ask passent par le graphe (A3) : jamais le vrai modèle dans ces tests."""
+    monkeypatch.setenv("LLM_BACKEND", "fake")
+    monkeypatch.delenv("LLM_FAKE_REPONSE", raising=False)
+    monkeypatch.setattr(ex, "_prerequis_h3", lambda: None)
+    monkeypatch.setenv("API_QA", "bouchon")  # jamais bge-m3 / reranker / index Qdrant ici
+    tuteur.graphe.cache_clear()
 
 
 def _pdf(pages: list[tuple[str, str]]) -> bytes:
@@ -39,12 +54,12 @@ def depots_temporaires(tmp_path, monkeypatch: pytest.MonkeyPatch):  # type: igno
     import api.main as api_main
 
     monkeypatch.setattr(api_main, "DOSSIER_DEPOTS", tmp_path / "depots")
-    monkeypatch.setattr(api_main.tuteur(), "dossier_sortie", tmp_path / "processed")
+    monkeypatch.setattr(api_main.tuteur_complet(), "dossier_sortie", tmp_path / "processed")
     return tmp_path
 
 
 @pytest.mark.usefixtures("depots_temporaires")
-def test_upload_ingere_et_indexe_le_cours() -> None:
+def test_upload_ingere_et_indexe_le_cours(monkeypatch: pytest.MonkeyPatch) -> None:
     contenu = _pdf([("Les arbres de decision", "Un arbre de decision partage les donnees selon des seuils."),
                     ("Elagage", "L'elagage retire les branches qui surapprennent.")])
     r = client.post("/upload", files={"fichier": ("Arbres de décision.pdf", contenu, "application/pdf")},
@@ -55,6 +70,8 @@ def test_upload_ingere_et_indexe_le_cours() -> None:
     assert cours.slides[0].titre == "Les arbres de decision"
     # Le cours déposé est aussitôt utilisable par les agents.
     assert client.get(f"/course/{cours.id}").status_code == 200
+    monkeypatch.setenv("API_QA", "auto")  # le vrai Q&A (B3) sur l'index du tuteur partagé
+    tuteur.graphe.cache_clear()
     r = client.post("/ask", json={"course_id": cours.id, "slide_courante": 2,
                                   "question": "Que retire l'elagage ?"})
     assert r.status_code == 200 and AgentResponse.model_validate(r.json()).sources[0].numero == 2
@@ -69,6 +86,18 @@ def test_upload_fichier_illisible() -> None:
 def test_upload_mauvais_format() -> None:
     r = client.post("/upload", files={"fichier": ("notes.docx", b"x", "application/octet-stream")})
     assert r.status_code == 415
+
+
+@pytest.mark.usefixtures("depots_temporaires")
+def test_upload_pdf_sans_texte() -> None:
+    """#30 : un PDF valide mais vide est refusé au lieu de donner un cours sans contenu."""
+    import pymupdf
+
+    doc = pymupdf.open()
+    doc.new_page()
+    r = client.post("/upload", files={"fichier": ("vide.pdf", doc.tobytes(), "application/pdf")},
+                    params={"rapide": True})
+    assert r.status_code == 422
 
 
 def test_get_course() -> None:
@@ -110,3 +139,15 @@ def test_resources(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LLM_FAKE_REPONSE", raising=False)
     r = client.get("/resources", params={"slide_id": SLIDE_ID})
     assert r.status_code == 200 and len([Ressource.model_validate(x) for x in r.json()]) > 0
+
+
+def test_cors_frontend_vite() -> None:
+    """Le frontend Vite (A5, port 5173) peut appeler l'API et lire X-Quiz-Message."""
+    origine = "http://localhost:5173"
+    pre = client.options(
+        "/ask",
+        headers={"Origin": origine, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type"},
+    )
+    r = client.get("/health", headers={"Origin": origine})
+    assert pre.status_code == 200 and pre.headers["access-control-allow-origin"] == origine
+    assert "x-quiz-message" in r.headers["access-control-expose-headers"].lower()
