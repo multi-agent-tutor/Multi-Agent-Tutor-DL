@@ -1,0 +1,10 @@
+<section id="o4" class="ciel">
+<p class="sur">Optimisation O4</p>
+<h2>Deux corrections ciblées : un prompt qui refuse moins, un Critic qui juge plus vite</h2>
+<div class="cartes">
+<div class="carte arrive"><h3>Prompt du Q&amp;R</h3><p>Répondre même partiellement, lire les lignes « Figure » et « Formule », refuser seulement si aucun passage n'en parle. 384 tokens au plus.</p></div>
+<div class="carte arrive d1"><h3>Critic rapide</h3><p>Le contrôle sans LLM accepte d'abord ; le juge LLM, qui pouvait écrire 600 tokens, ne tourne plus que pour les cas douteux.</p></div>
+</div>
+<p class="note" style="margin-top:40px">Mesures avant / après : benchmark en cours, résultats ajoutés dès la fin du calcul.</p>
+<aside>Les chiffres B4 contre O4 arrivent du script eval/o4_comparer.py (24 questions, même juge, cours ingérés en texte seul pour les deux configurations).</aside>
+</section>
