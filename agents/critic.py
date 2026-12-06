@@ -46,6 +46,16 @@ RACINE = Path(__file__).resolve().parent.parent
 PROMPTS = RACINE / "prompts" / "critic.md"
 
 SEUIL_FIDELITE = float(os.getenv("CRITIC_SEUIL", "0.7"))
+
+
+def critic_rapide() -> bool:
+    """O4 : contrôle lexical d'abord, LLM seulement si une phrase semble non appuyée.
+
+    ``CRITIC_RAPIDE=0`` (``.env``) rétablit le jugement LLM systématique de B4.
+    """
+    return os.getenv("CRITIC_RAPIDE", "1").strip().lower() not in ("0", "false", "non", "off")
+
+
 MAX_ITERATIONS = 2  # borne de ``TutorState.iterations_critic``
 SEUIL_LEXICAL = 0.5
 MIN_MOTS_AFFIRMATION = 3
@@ -251,8 +261,14 @@ def evaluer(
     sources: list[Source],
     *,
     charger: ChargerCours = qz.charger_cours,
+    rapide: bool | None = None,
 ) -> Evaluation | None:
-    """Score de fidélité de ``reponse`` à ses ``sources`` ; ``None`` si rien n'est vérifiable."""
+    """Score de fidélité de ``reponse`` à ses ``sources`` ; ``None`` si rien n'est vérifiable.
+
+    ``rapide`` (défaut : ``CRITIC_RAPIDE``) : si chaque phrase retrouve au moins la moitié de ses
+    mots pleins dans les slides citées, la réponse est acceptée sans appel au LLM. Le jugement
+    LLM (jusqu'à 620 tokens générés sur CPU) faisait doubler la latence en B4.
+    """
     if not reponse.strip() or not sources:
         return None
     if _est_refus(reponse):
@@ -260,7 +276,11 @@ def evaluer(
     textes = texte_sources(sources, charger)
     if not any(textes.values()):
         return None
-    evaluation = juger(reponse, textes)
+    lexical = juger_sans_llm(reponse, textes)
+    if (critic_rapide() if rapide is None else rapide) and lexical.nombre_affirmations and lexical.score == 1.0:
+        evaluation = lexical
+    else:
+        evaluation = juger(reponse, textes)
     orphelines = citations_orphelines(reponse, sources)
     if orphelines:
         # Chaque citation orpheline compte comme une affirmation non appuyée de plus.

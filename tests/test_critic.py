@@ -36,6 +36,7 @@ def _imposer(monkeypatch: pytest.MonkeyPatch, reponse: dict[str, Any]) -> None:
 def _isoler(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_BACKEND", "fake")
     monkeypatch.delenv("LLM_FAKE_REPONSE", raising=False)
+    monkeypatch.setenv("CRITIC_RAPIDE", "0")  # jugement LLM systématique ; le mode rapide a ses tests
     monkeypatch.setattr(qz, "_recherche_rag", lambda: None)
     monkeypatch.setattr(ex, "_prerequis_h3", lambda: None)
     connect = socket.socket.connect
@@ -88,6 +89,24 @@ def test_score_llm_part_des_affirmations_appuyees(monkeypatch: pytest.MonkeyPatc
     assert ev is not None and ev.via_llm
     assert ev.score == 0.75 and ev.non_appuyees == ["affirmation 4"]
     assert ev.acceptee()
+
+
+def test_mode_rapide_accepte_sans_llm_si_tout_est_dans_la_slide(monkeypatch: pytest.MonkeyPatch) -> None:
+    """O4 : réponse reprise mot pour mot de la slide → pas d'appel au LLM."""
+    def interdit(*_: Any, **__: Any) -> Any:
+        raise AssertionError("le LLM ne devait pas être appelé")
+
+    monkeypatch.setattr(llm, "generer_structure", interdit)
+    slide = cr.texte_sources([_src(2)])[2]
+    phrase = " ".join(slide.split()[:12])
+    ev = cr.evaluer(f"{phrase}. [Slide 2]", [_src(2)], rapide=True)
+    assert ev is not None and not ev.via_llm and ev.score == 1.0
+
+
+def test_mode_rapide_appelle_le_llm_si_une_phrase_est_douteuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    _imposer(monkeypatch, _jugement(True, False))
+    ev = cr.evaluer("Les dauphins migrent vers le pôle Nord chaque hiver. [Slide 2]", [_src(2)], rapide=True)
+    assert ev is not None and ev.via_llm and ev.score == 0.5
 
 
 def test_affirmations_rejetees_sans_delimiteurs_latex(monkeypatch: pytest.MonkeyPatch) -> None:
