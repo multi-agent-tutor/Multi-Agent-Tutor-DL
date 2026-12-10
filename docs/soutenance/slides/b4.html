@@ -1,0 +1,17 @@
+<section id="b4">
+<p class="sur">Évaluation B4</p>
+<h2>La recherche hybride gagne en précision, mais le système refuse trop et répond lentement</h2>
+<table>
+<thead><tr><th>Mesure</th><th>Avant : dense seul</th><th>Après : hybride + reranker + Critic</th></tr></thead>
+<tbody>
+<tr><td>Précision du contexte</td><td>0,80</td><td class="bon">0,88</td></tr>
+<tr><td>Fidélité au cours</td><td>0,94</td><td class="bon">0,95</td></tr>
+<tr><td>Pertinence de la réponse</td><td>0,71</td><td>0,71</td></tr>
+<tr><td>Refus corrects (question hors cours)</td><td>100 %</td><td>100 %</td></tr>
+<tr><td>Faux refus</td><td>6 %</td><td class="mauvais">22 %</td></tr>
+<tr><td>Latence moyenne / p95</td><td>49,8 s / 109,3 s</td><td class="mauvais">105,5 s / 200,3 s</td></tr>
+</tbody>
+</table>
+<p class="note" style="margin-top:32px">Juge : le même LLM local. Ces deux problèmes ont motivé l'optimisation O4.</p>
+<aside>Partie de Both : chiffres de eval/results.md (PR #38, fusionnée). Les 4 faux refus avaient tous la bonne slide dans le contexte : le problème venait du prompt, pas de la recherche.</aside>
+</section>

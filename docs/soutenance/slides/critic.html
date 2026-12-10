@@ -1,0 +1,10 @@
+<section id="critic">
+<p class="sur">Le Critic</p>
+<h2>Avant d'arriver à l'écran, chaque réponse est relue contre le cours</h2>
+<div class="cartes">
+<div class="carte arrive"><h3>Fidélité</h3><p>Chaque affirmation doit s'appuyer sur un passage retrouvé. Sinon, l'agent recommence avec la critique, deux fois au plus.</p></div>
+<div class="carte arrive d1"><h3>QCM à l'aveugle</h3><p>Le Critic répond lui-même au QCM sans voir la bonne réponse. S'il trouve une autre lettre, la question est écartée.</p></div>
+<div class="carte arrive d2"><h3>Mode rapide</h3><p>Un premier contrôle sans LLM accepte les réponses entièrement couvertes ; le juge LLM ne tourne que pour les cas douteux.</p></div>
+</div>
+<aside>Le Critic est la pièce qui compense la petite taille du modèle. Le mode rapide (O4) évite un appel LLM de plusieurs centaines de tokens quand le contrôle par recouvrement suffit. Exemple réel : sur 3 QCM générés, 2 gardés après correction du bug #33 (0 avant).</aside>
+</section>

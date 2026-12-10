@@ -1,0 +1,11 @@
+<section id="rag" class="ciel">
+<p class="sur">Recherche dans le cours</p>
+<h2>Deux recherches complémentaires, puis un reranker qui garde les 5 meilleurs passages</h2>
+<div class="cartes">
+<div class="carte arrive"><h3>Sens</h3><p>bge-m3 retrouve les passages proches par le sens, même formulés autrement, en français comme en anglais.</p></div>
+<div class="carte arrive d1"><h3>Mots exacts</h3><p>BM25 rattrape les termes techniques et les noms propres que l'embedding dilue.</p></div>
+<div class="carte arrive d2"><h3>Fusion et tri</h3><p>Les deux listes sont fusionnées (RRF), puis bge-reranker-v2-m3 garde le top 5 envoyé à l'agent.</p></div>
+</div>
+<p class="note" style="margin-top:40px">Les figures entrent dans l'index sous forme de texte : le VLM les décrit lors de l'ingestion.</p>
+<aside>Partie de Both : à faire valider par Both avant la soutenance. Index Qdrant local, un index par cours.</aside>
+</section>

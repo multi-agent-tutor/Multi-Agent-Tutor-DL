@@ -1,0 +1,28 @@
+<section id="architecture">
+<p class="sur">Architecture</p>
+<h2>Du fichier déposé à la réponse citée, cinq étages</h2>
+<svg aria-label="Pipeline : PDF ou PPTX, puis ingestion (parsers, OCR, VLM, carte du cours), puis RAG (bge-m3, BM25, reranker), puis graphe d'agents LangGraph (routeur, 4 agents, Critic), puis API FastAPI et interface React" width="1664" height="420" viewBox="0 0 1664 420" style="margin-top:72px">
+<style>
+.b{fill:#FFFFFF;stroke:#CBD5E1;stroke-width:2}
+.h{fill:#2563EB}
+.t{font-family:Nunito,Verdana,sans-serif;font-weight:800;font-size:34px;fill:#0B1A45}
+.th{font-family:Nunito,Verdana,sans-serif;font-weight:800;font-size:34px;fill:#F8FAFC}
+.s{font-family:Inter,Arial,sans-serif;font-size:24px;fill:#334155}
+.sh{font-family:Inter,Arial,sans-serif;font-size:24px;fill:#DBEAFE}
+.f{stroke:#0B1A45;stroke-width:4;fill:none}
+@keyframes v{from{opacity:0}}
+.e1{animation:v .4s both}.e2{animation:v .4s .15s both}.e3{animation:v .4s .3s both}.e4{animation:v .4s .45s both}.e5{animation:v .4s .6s both}
+</style>
+<g class="e1"><rect class="b" x="0" y="80" width="272" height="260" rx="20"/><text class="t" x="28" y="150">Cours</text><text class="s" x="28" y="200">PDF ou PPTX</text><text class="s" x="28" y="236">déposé par</text><text class="s" x="28" y="272">l'étudiant</text></g>
+<g class="e2"><path class="f" d="M276 210 H318"/><path d="M318 198 L338 210 L318 222 Z" fill="#0B1A45"/>
+<rect class="b" x="348" y="80" width="300" height="260" rx="20"/><text class="t" x="376" y="150">Ingestion</text><text class="s" x="376" y="200">texte, OCR, images</text><text class="s" x="376" y="236">figures par le VLM</text><text class="s" x="376" y="272">carte des concepts</text></g>
+<g class="e3"><path class="f" d="M652 210 H694"/><path d="M694 198 L714 210 L694 222 Z" fill="#0B1A45"/>
+<rect class="b" x="724" y="80" width="300" height="260" rx="20"/><text class="t" x="752" y="150">RAG</text><text class="s" x="752" y="200">bge-m3 + BM25</text><text class="s" x="752" y="236">fusion RRF</text><text class="s" x="752" y="272">reranker top-5</text></g>
+<g class="e4"><path class="f" d="M1028 210 H1070"/><path d="M1070 198 L1090 210 L1070 222 Z" fill="#0B1A45"/>
+<rect class="h" x="1100" y="80" width="300" height="260" rx="20"/><text class="th" x="1128" y="150">Agents</text><text class="sh" x="1128" y="200">graphe LangGraph</text><text class="sh" x="1128" y="236">4 agents + Critic</text><text class="sh" x="1128" y="272">LLM local partagé</text></g>
+<g class="e5"><path class="f" d="M1404 210 H1446"/><path d="M1446 198 L1466 210 L1446 222 Z" fill="#0B1A45"/>
+<rect class="b" x="1476" y="80" width="188" height="260" rx="20"/><text class="t" x="1500" y="150">App</text><text class="s" x="1500" y="200">FastAPI</text><text class="s" x="1500" y="236">SSE</text><text class="s" x="1500" y="272">React</text></g>
+</svg>
+<p class="note" style="margin-top:48px">Un contrat de données commun (schéma Pydantic, tâche T0) relie les étages : chaque membre a pu avancer en parallèle.</p>
+<aside>Parcourir de gauche à droite. Insister sur le contrat T0 : c'est ce qui a permis à 5 personnes de travailler en parallèle avec des bouchons, puis de brancher le vrai code.</aside>
+</section>
