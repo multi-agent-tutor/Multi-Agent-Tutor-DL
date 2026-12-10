@@ -226,10 +226,10 @@ def construire_agent_qa() -> tuple[Agent, str]:
         search = importlib.import_module("rag.search")
         store_mod = importlib.import_module("rag.store")
         if mode_rag() == "leger":
-            from agents.tuteur import SEUIL_QA_LEGER
+            from agents.tuteur import SEUIL_QA_LEGER, SEUIL_SANS_REFUS_LEGER
 
             store, recherche = _recherche_legere(store_mod, rerank, search)
-            agent = qa.AgentQA(recherche, seuil=SEUIL_QA_LEGER)
+            agent = qa.AgentQA(recherche, seuil=SEUIL_QA_LEGER, seuil_sans_refus=SEUIL_SANS_REFUS_LEGER)
         else:
             store = store_mod.VectorStore(store_mod.BgeM3Embedder(), chemin=os.getenv("QDRANT_PATH", "qdrant_storage"))
             recherche = rerank.RechercheReranked(search.RechercheHybride(store), rerank.BgeReranker())

@@ -67,6 +67,27 @@ Règles :
 - Réponds en {langue}, de façon claire et concise (4 phrases au maximum)."""
 
 
+# O5 : un petit modèle (Qwen2.5-1.5B) recopie la phrase de refus qu'on lui propose, même quand le
+# passage répond (« Pourquoi un pas qui décroît ? » avec la slide « Choix du pas » sous les yeux).
+# Quand la recherche est sûre d'elle (``seuil_sans_refus``), le refus n'est donc plus proposé.
+SYSTEME_SANS_REFUS = """Tu es le tuteur d'un cours. Tu réponds à la question de l'étudiant UNIQUEMENT à partir des passages du cours fournis.
+Règles :
+- N'utilise aucune connaissance extérieure aux passages.
+- Les lignes « Figure : » et « Formule : » décrivent les schémas, tableaux et formules de la slide : sers-t'en comme du texte.
+- Réponds avec ce que disent les passages, sans rien ajouter.
+- Après chaque phrase, cite la slide d'où elle vient, au format [Slide N].
+- Réponds en {langue}, de façon claire et concise (4 phrases au maximum)."""
+
+
+def sans_question_recopiee(texte: str) -> str:
+    """Retire une première ligne qui recopie la question : elle finit par « ? » et ne cite rien
+    (Qwen2.5-1.5B commence parfois sa réponse en reformulant la question)."""
+    premiere, _, reste = texte.strip().partition("\n")
+    if reste.strip() and premiere.rstrip().endswith("?") and not CITATION.search(premiere):
+        return reste.strip()
+    return texte.strip()
+
+
 class Recherche(Protocol):
     """Ce dont l'agent a besoin : la recherche finale de B2 (``RechercheReranked``)."""
 
@@ -134,9 +155,12 @@ class AgentQA:
         max_tokens: int = MAX_TOKENS,
         generer: Callable[..., str] | None = None,
         systeme: str = SYSTEME,
+        seuil_sans_refus: float | None = None,
     ) -> None:
         self.recherche = recherche
         self.systeme = systeme  # gabarit avec {refus} et {langue} (O4 compare deux versions)
+        # Score du meilleur passage à partir duquel le refus n'est plus proposé au LLM (None : jamais).
+        self.seuil_sans_refus = seuil_sans_refus
         self.seuil = seuil
         self.k = k
         self.max_tokens = max_tokens
@@ -158,7 +182,9 @@ class AgentQA:
         if not passages:
             return AgentResponse(agent="qa", reponse=REPONSE_HORS_COURS, sources=[])
 
-        systeme = self.systeme.format(refus=REPONSE_HORS_COURS, langue=LANGUES.get(langue, "français"))
+        sur = self.seuil_sans_refus is not None and passages[0].score >= self.seuil_sans_refus
+        gabarit = SYSTEME_SANS_REFUS if sur else self.systeme
+        systeme = gabarit.format(refus=REPONSE_HORS_COURS, langue=LANGUES.get(langue, "français"))
         try:
             prompt = construire_prompt(question, passages, corrections)
             texte = self._generer(systeme, prompt, max_tokens=self.max_tokens)
@@ -170,6 +196,7 @@ class AgentQA:
 
         if est_refus(texte):
             return AgentResponse(agent="qa", reponse=REPONSE_HORS_COURS, sources=[])
+        texte = sans_question_recopiee(texte)
 
         par_numero = {h.chunk.numero: h.chunk for h in passages}
         texte = nettoyer_citations(texte, set(par_numero))

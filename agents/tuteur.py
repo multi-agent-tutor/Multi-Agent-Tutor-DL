@@ -55,6 +55,9 @@ DOSSIER_QDRANT = RACINE / "qdrant_storage"
 
 Modeles = Literal["complet", "leger"]
 SEUIL_QA_LEGER = float(os.getenv("QA_SEUIL_LEGER", "0.4"))
+# Meilleur passage couvrant (presque) tous les mots-clés pondérés : le refus n'est plus proposé au
+# LLM, qu'un petit modèle recopie sinon même quand le passage répond (voir agents/qa.py).
+SEUIL_SANS_REFUS_LEGER = 0.8
 NOEUD_AGENT: dict[Intention, Any] = {
     "expliquer": "explainer",
     "question": "qa",
@@ -151,7 +154,7 @@ class Tuteur:
         qz.brancher_cours(self.cours.get)
         # Le reranker léger note la part des mots de la question présents dans la slide : sous la
         # moitié, la question n'est pas dans le cours (bge-reranker, lui, garde le seuil de B3).
-        self.agent_qa = AgentQA(self.recherche, seuil=SEUIL_QA_LEGER) if self.modeles == "leger" else AgentQA(self.recherche)
+        self.agent_qa = AgentQA(self.recherche, seuil=SEUIL_QA_LEGER, seuil_sans_refus=SEUIL_SANS_REFUS_LEGER) if self.modeles == "leger" else AgentQA(self.recherche)
         agents: dict[Intention, Callable[[TutorState], dict[str, Any]]] = {
             "expliquer": explainer_agent,
             "question": self.agent_qa,
