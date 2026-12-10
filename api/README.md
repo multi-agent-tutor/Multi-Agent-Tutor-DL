@@ -80,6 +80,27 @@ non installés ou cours non indexé. », avec la slide courante en source. L'ind
 les requêtes suivantes ne retentent pas le chargement. Après avoir téléchargé les modèles ou indexé le
 cours, redémarrer l'API. Lue à la construction du graphe (premier appel).
 
+### PC de 6 Go de RAM (O5) : `API_RAG`, `LLM_MLOCK`, cache des explications
+
+bge-m3 et le reranker en float32 (environ 4,4 Go) plus le LLM ne tiennent pas dans 6 Go : Windows
+pousse alors le modèle sur le disque et une explication dépasse 10 minutes. Réglages pour un tel PC
+(`.env`) :
+
+```
+LLM_MODEL_PATH=models/qwen2.5-1.5b-instruct-q4_k_m.gguf
+LLM_MLOCK=1          # modèle verrouillé en RAM : 1,3 -> 3,4 tokens/s mesurés
+API_RAG=leger        # Q&A sans bge-m3 ni reranker : hachage + mots-clés pondérés, index en mémoire
+API_TIMEOUT_LLM=900
+```
+
+Les explications vérifiées par le Critic sont gardées dans `data/cache/explications/` (par slide,
+niveau et langue ; `API_CACHE_EXPLICATIONS=0` pour désactiver) et resservies aussitôt. Avant une
+démo, les pré-générer avec l'API lancée :
+
+```
+python -m tools.prechauffer_explications ml_gradient_stochastique_esprit_fr --slides 1-8
+```
+
 ### Streaming SSE (`/slide/{id}/explain`, `/ask`)
 
 Avec `?stream=1` ou `Accept: text/event-stream` (envoyé par le frontend), format lu par `lireReponseAgent`
