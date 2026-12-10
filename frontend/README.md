@@ -53,8 +53,9 @@ Navigation par le hash de l'URL (le bouton Précédent du navigateur fonctionne)
   le cours `VITE_COURS_PAR_DEFAUT`. Sous `prefers-reduced-motion`, tout reste à sa place finale et le dégradé devient
   une image fixe. Les ancres de section (`#essai`, `#agents`…) restent sur l'accueil.
 - **Dépôt** (maquette `depot.html`) : glisser-déposer ou bouton, contrôle PPTX/PDF et 50 Mo, `POST /upload` en
-  XMLHttpRequest pour suivre l'envoi (pourcentage), puis traitement (étapes Ingestion / OCR / VLM / RAG
-  *indicatives* : l'API ne renvoie pas d'avancement), erreur avec « Réessayer », annulation, panneau « cours prêt »
+  XMLHttpRequest pour suivre l'envoi (pourcentage), puis les **vraies étapes** du serveur, lues toutes les 0,8 s
+  sur `GET /upload/{tache}/statut` (lecture + OCR, carte des concepts, indexation RAG ; avertissement si le cours
+  n'a pas pu être indexé), erreur avec « Réessayer », annulation, panneau « cours prêt »
   qui ouvre la page Cours ou Quiz. « Cours déjà déposés » : les derniers cours ouverts (`localStorage`,
   `mat-cours-recents`), rouverts par `GET /course/{id}`.
 - **Cours** et **Quiz** : barre de l'outil avec onglets Déposer / Cours / Quiz, logo vers l'accueil.
@@ -71,7 +72,7 @@ docs/maquettes/accueil/accueil.css <fichier>` puis remplacer le début de `accue
 
 | Page | Zone | Route |
 |---|---|---|
-| Dépôt | envoi d'un support PDF/PPTX (champ `fichier`, et `langue` si choisie) | `POST /upload` |
+| Dépôt | envoi d'un support PDF/PPTX (champ `fichier`, et `langue` si choisie), puis suivi | `POST /upload` (202), `GET /upload/{tache}/statut` |
 | Cours | slide à gauche (titre, texte, formules KaTeX, figures), navigation, bande de maîtrise | `GET /course/{id}` |
 | Cours | explication à 3 niveaux (débutant / intermédiaire / avancé) | `GET /slide/{id}/explain?niveau=` |
 | Cours | ressources de la slide (titre, type, justification, lien) | `GET /resources?slide_id=&niveau=&langue=` |
@@ -146,8 +147,6 @@ scripts/scoper_accueil.py  régénère accueil.css depuis la maquette
 
 ## Limites connues
 
-- Le rendu PNG des slides (`Slide.image_rendu`) n'est pas encore servi par l'API (aucune route ni fichiers statiques
-  dans `api/main.py`) : la slide est affichée à partir de son texte, de ses formules et de la description de ses
-  figures. Il suffira d'ajouter côté API `GET /course/{course_id}/{chemin}` servant `data/processed/<course_id>/`.
-- `POST /upload` renvoie encore le cours d'exemple (ingestion non branchée) et ignore le champ `langue`.
+- Le rendu PNG des slides n'existe que pour les cours ingérés avec rendu (dépôt en mode `rapide` ou `complet`) :
+  le cours d'exemple et le mode `texte` gardent l'affichage texte de la slide.
 - « Écouter » (lecture audio, A7) est affiché mais désactivé.

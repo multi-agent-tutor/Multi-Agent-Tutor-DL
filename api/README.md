@@ -8,8 +8,11 @@ Routes (données factices tirées de `schemas/exemples/exemple_cours.json`) :
 
 | Méthode | Route | Réponse |
 |---|---|---|
-| POST | `/upload` (champ `fichier`, PDF/PPTX) | `Course` |
-| GET | `/course/{id}` | `Course` |
+| POST | `/upload` (champ `fichier`, PDF/PPTX ; champ `langue` optionnel) | 202 `TacheDepot` (voir « Dépôt d'un cours ») |
+| GET | `/upload/{tache}/statut` | `TacheDepot` |
+| GET | `/courses` | `list[CoursResume]` (exemple + cours ingérés) |
+| GET | `/course/{id}` | `Course` (API, `data/processed/<id>/course.json` ou exemple) |
+| GET | `/course/{id}/{chemin}` | fichier du cours ingéré (rendu PNG `slides/sNNN.png`) |
 | GET | `/slide/{id}/explain?niveau=debutant\|intermediaire\|avance` | `AgentResponse` |
 | POST | `/ask` (body : `course_id`, `slide_courante`, `question`, `niveau`, `langue`) | `AgentResponse` avec sources `[Slide N]` |
 | GET | `/quiz?course_id=&slide=` | `list[QCM]` |
@@ -118,3 +121,35 @@ Une génération abandonnée par timeout se termine en arrière-plan (llama.cpp 
 `agents/llm.py` sérialise les appels, la requête suivante attend donc la fin de la précédente.
 Chaque requête est loguée (logger `api`) avec son temps de réponse, aussi renvoyé dans l'en-tête `X-Temps-Reponse`.
 CORS : ports 3000, 5173, 8501 et 8765 (page `depot.html`).
+
+`/quiz` et `/flashcards` ne renvoient jamais de 500 brute (#32) : une dépendance du RAG absente donne la
+recherche locale ; une erreur inattendue donne `[]` + `X-Quiz-Message` (quiz) ou 503 avec `detail`
+(flashcards), avec les en-têtes CORS, donc lisibles par le frontend.
+
+## Dépôt d'un cours (`POST /upload`, `api/depot.py`)
+
+1. **Contrôle immédiat** : 415 si ce n'est ni un PDF ni un PPTX, 413 au-delà de 50 Mo, 422 si le fichier
+   est vide, corrompu, protégé par mot de passe ou sans slide (#30).
+2. Le fichier est enregistré dans `data/corpus/_local/<course_id>.<ext>` (ignoré par Git), le `course_id`
+   étant dérivé du nom du fichier (règle de H1). L'API répond **202** avec une tâche.
+3. **En tâche de fond** (une ingestion à la fois), suivie par `GET /upload/{tache}/statut` :
+
+| `etat` | Étape | Code |
+|---|---|---|
+| `attente` | une autre ingestion est en cours | — |
+| `lecture` | H1 : texte, notes, rendu PNG, OCR → `data/processed/<id>/course.json` | `ingestion.parse_course` |
+| `carte` | H3 heuristique : concepts clés, résumé, carte du cours | `ingestion.build_course_map` |
+| `indexation` | B2 : chunks dans la base Qdrant **de l'API** | `rag.index.indexer_cours` |
+| `pret` | `cours` rempli ; utilisable par toutes les routes, sans redémarrer | — |
+| `erreur` | `message` dit à quelle étape et pourquoi | — |
+
+Qdrant local ne s'ouvre que dans un seul processus : l'API indexe donc avec le `VectorStore` de son
+agent Q&A (`api.graphe.indexer_cours_depose`), jamais `python -m rag.index` à côté. Après une indexation
+réussie, un Q&A marqué indisponible (index vide) est réactivé. Si bge-m3 n'est pas installé (ou
+`API_QA=bouchon`), le cours est quand même `pret`, avec `indexe=false` et un `avertissement` :
+explication, quiz et ressources marchent, pas le Q&A sourcé. Le premier dépôt avec bge-m3 absent
+mais internet disponible déclenche son téléchargement (~2,3 Go, une seule fois).
+
+`API_INGESTION` (`.env`) : `rapide` (défaut), `texte` (texte seul) ou `complet` (`ingestion.ingest` :
++ VLM H2 et H3 par LLM, plusieurs minutes). Temps mesurés sur CPU en mode `rapide` : PDF texte de
+32 slides ≈ 2 s ; PDF scanné de 8 slides (OCR) ≈ 18 s ; indexation : selon bge-m3.

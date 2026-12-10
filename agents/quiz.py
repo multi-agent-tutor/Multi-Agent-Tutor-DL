@@ -151,13 +151,17 @@ def _recherche_rag() -> Recherche | None:
 
 
 def recherche(course_id: str, requete: str, k: int = MAX_SLIDES_CONTEXTE) -> list[SearchHit]:
-    """Top-``k`` des slides du cours pour ``requete`` : RAG (B2) si présent, sinon bouchon local."""
-    rag = _recherche_rag()
-    if rag is not None:
-        try:
+    """Top-``k`` des slides du cours pour ``requete`` : RAG (B2) si présent, sinon bouchon local.
+
+    L'import de ``rag.search`` est dans le ``try`` (#32) : une dépendance du RAG absente
+    (``qdrant_client``…) donne le repli local au lieu d'une erreur 500.
+    """
+    try:
+        rag = _recherche_rag()
+        if rag is not None:
             return list(rag(course_id, requete, k))
-        except Exception as e:  # noqa: BLE001 - le RAG ne doit pas faire planter le quiz
-            log.warning("rag.search a échoué, repli sur le bouchon local : %s", e)
+    except Exception as e:  # noqa: BLE001 - le RAG ne doit pas faire planter le quiz
+        log.warning("rag.search indisponible ou en échec, repli sur le bouchon local : %r", e)
     return recherche_locale(course_id, requete, k)
 
 

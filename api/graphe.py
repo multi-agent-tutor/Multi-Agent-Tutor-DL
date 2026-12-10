@@ -145,11 +145,32 @@ class AgentQAProtege:
                     self.indisponible = repr(e)
         return repli_qa(state)
 
+    def reactiver(self) -> None:
+        """Réessayer le vrai Q&A (après l'indexation d'un cours déposé : l'index n'est plus vide)."""
+        with self._verrou:
+            if self.agent is not None and self.indisponible is not None:
+                log.info("agent Q&A réactivé après indexation (était : %s)", self.indisponible)
+                self.indisponible = None
+
 
 
 def agent_qa_disponible() -> bool:
     """``agents/qa.py`` (B3, Both) est-il présent ?"""
     return importlib.util.find_spec("agents.qa") is not None
+
+
+@dataclass
+class _Rag:
+    """Base Qdrant et agent Q&A du graphe courant : ``/upload`` indexe dans **cette** base
+    (Qdrant local ne s'ouvre que dans un seul processus, cf. Both)."""
+
+    store: Any = None
+    qa: AgentQAProtege | None = None
+    raison: str | None = None
+
+
+_RAG = _Rag()
+_VERROU_INDEX = threading.Lock()
 
 
 def construire_agent_qa() -> tuple[Agent, str]:
@@ -158,7 +179,9 @@ def construire_agent_qa() -> tuple[Agent, str]:
     ``API_QA=bouchon`` ou ``agents/qa.py`` absent : bouchon d'O1. Construction en échec : repli
     avec ``MESSAGE_QA_INDISPONIBLE`` (origine ``bouchon``).
     """
+    _RAG.store, _RAG.qa, _RAG.raison = None, None, None
     if mode_qa() == "bouchon" or not agent_qa_disponible():
+        _RAG.raison = "Q&A désactivé (API_QA=bouchon)" if mode_qa() == "bouchon" else "agents/qa.py absent"
         return AGENTS_BOUCHONS["question"], "bouchon"
     try:
         qa = importlib.import_module("agents.qa")
@@ -166,11 +189,41 @@ def construire_agent_qa() -> tuple[Agent, str]:
         search = importlib.import_module("rag.search")
         store_mod = importlib.import_module("rag.store")
         store = store_mod.VectorStore(store_mod.BgeM3Embedder(), chemin=os.getenv("QDRANT_PATH", "qdrant_storage"))
+        _RAG.store = store
         recherche = rerank.RechercheReranked(search.RechercheHybride(store), rerank.BgeReranker())
-        return AgentQAProtege(qa.AgentQA(recherche)), "qa"
+        _RAG.qa = AgentQAProtege(qa.AgentQA(recherche))
+        return _RAG.qa, "qa"
     except Exception as e:  # modèles d'embedding ou index absents : on garde l'API utilisable
         log.warning("agents.qa présent mais non construit (%r) : repli Q&A", e)
-        return AgentQAProtege(None, raison=repr(e)), "bouchon"
+        _RAG.raison = repr(e)
+        _RAG.qa = AgentQAProtege(None, raison=repr(e))
+        return _RAG.qa, "bouchon"
+
+
+AVERTISSEMENT_NON_INDEXE = ("Cours non indexé ({raison}) : explication, quiz et ressources fonctionnent, "
+                            "mais pas le Q&A sourcé.")
+
+
+def indexer_cours_depose(course: Any) -> tuple[bool, str | None]:
+    """Indexer un cours déposé (``/upload``) dans la base Qdrant du graphe ; ``(indexe, avertissement)``.
+
+    Ne lève jamais : sans Q&A, sans base ou sans bge-m3, le cours reste utilisable. Après une
+    indexation réussie, un Q&A marqué indisponible (index vide au premier appel) est réactivé.
+    """
+    graphe()  # construit le Q&A et sa base au besoin
+    if _RAG.store is None:
+        return False, AVERTISSEMENT_NON_INDEXE.format(raison=_RAG.raison or "base RAG absente")
+    try:
+        index = importlib.import_module("rag.index")
+        with _VERROU_INDEX:
+            n = index.indexer_cours(_RAG.store, course)
+    except Exception as e:  # noqa: BLE001 — modèle bge-m3 non téléchargé, Qdrant…
+        log.warning("indexation de %s impossible : %r", getattr(course, "id", "?"), e)
+        return False, AVERTISSEMENT_NON_INDEXE.format(raison="modèle bge-m3 non installé ou base Qdrant indisponible")
+    log.info("cours %s indexé : %d chunks", getattr(course, "id", "?"), n)
+    if _RAG.qa is not None:
+        _RAG.qa.reactiver()
+    return True, None
 
 
 @lru_cache(maxsize=1)
@@ -341,6 +394,7 @@ __all__ = [
     "executer_avec_progression",
     "executer_tour",
     "graphe",
+    "indexer_cours_depose",
     "mode_qa",
     "repli_qa",
     "quiz_verifie",
