@@ -130,12 +130,14 @@ def rapport(b4: Synthese, o4: Synthese, config: dict[str, str]) -> str:
     return "\n".join(lignes) + "\n"
 
 
-def demi_precision(*encodeurs: object) -> None:
-    """Charge bge-m3 et le reranker l'un après l'autre et les passe en bfloat16.
+def alleger_encodeurs(*encodeurs: object) -> None:
+    """Charge bge-m3 et le reranker l'un après l'autre et quantifie leurs couches linéaires en int8.
 
     En float32, les deux encodeurs (2,2 Go chacun) et le LLM (2,1 Go) dépassent la RAM d'un PC de 6 Go :
-    le benchmark du 6 décembre a échoué en « not enough memory ». En bfloat16 ils pèsent environ 1,1 Go
-    chacun ; les deux configurations comparées (B4 et O4) utilisent les mêmes encodeurs.
+    le benchmark du 6 décembre a échoué en « not enough memory ». Le bfloat16 tient en mémoire mais est
+    émulé sur un CPU sans instructions bf16 (Ryzen 3 3250U) : l'indexation n'avançait plus. La
+    quantification dynamique int8 divise le poids par quatre et reste rapide sur CPU (AVX2). Les deux
+    configurations comparées (B4 et O4) utilisent les mêmes encodeurs.
     """
     import gc
 
@@ -143,7 +145,8 @@ def demi_precision(*encodeurs: object) -> None:
 
     for encodeur in encodeurs:
         modele = encodeur._charger()  # type: ignore[attr-defined]
-        modele.to(torch.bfloat16)
+        cible = modele if isinstance(modele, torch.nn.Module) else modele.model
+        torch.quantization.quantize_dynamic(cible, {torch.nn.Linear}, dtype=torch.qint8, inplace=True)
         gc.collect()
 
 
@@ -157,7 +160,7 @@ def main(arguments: list[str] | None = None) -> None:
     parser.add_argument("--note", default="", help="précision ajoutée au rapport (ex. ingestion texte seul)")
     parser.add_argument("--factice", action="store_true", help="modèles factices (test sans téléchargement)")
     parser.add_argument("--fp32", action="store_true",
-                        help="encodeurs en float32 (6,5 Go avec le LLM) au lieu de bfloat16 (environ 4,3 Go)")
+                        help="encodeurs en float32 (6,5 Go avec le LLM) au lieu d'int8 (environ 3,3 Go)")
     args = parser.parse_args(arguments)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
 
@@ -174,7 +177,7 @@ def main(arguments: list[str] | None = None) -> None:
 
         embedder, reranker = BgeM3Embedder(), BgeReranker()
         if not args.fp32:
-            demi_precision(embedder, reranker)
+            alleger_encodeurs(embedder, reranker)
 
     jeu = charger(DATASET)
     store = VectorStore(embedder, collection="o4_hash" if args.factice else "o4")
