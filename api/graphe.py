@@ -30,11 +30,13 @@ import os
 import re
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
 
+from agents import llm
 from agents import quiz as qz
 from agents.critic import critic_agent, quiz_verifie_agent, texte_sources, verifier_qcm
 from agents.explainer import explainer_agent
@@ -57,6 +59,43 @@ MESSAGES_ETAPES: dict[str, str] = {
     "verification": "Le Critic vérifie la réponse sur les slides…",
     "correction": "Réponse corrigée selon le Critic…",
 }
+
+
+# Travaux qui occupent le LLM local (tours du graphe, quiz) : GET /resources ne lance pas de
+# justification par LLM pendant ce temps (T1 #27), même entre deux appels d'un même tour.
+_occupations = 0
+_verrou_occupations = threading.Lock()
+
+
+@contextmanager
+def occupation_llm() -> Iterator[None]:
+    global _occupations
+    with _verrou_occupations:
+        _occupations += 1
+    try:
+        yield
+    finally:
+        with _verrou_occupations:
+            _occupations -= 1
+
+
+def llm_occupe() -> bool:
+    """Le LLM local est-il pris (tour du graphe, quiz, ou génération en cours) ?"""
+    return _occupations > 0 or llm._verrou.locked()  # noqa: SLF001 — lecture seule du verrou d'agents/llm.py
+
+
+@contextmanager
+def exclusivite_llm(intervalle: float = 1.0) -> Iterator[None]:
+    """Réserver le CPU pour un autre modèle local (VLM du dépôt, ``api/depot.py``), pas en même temps que le LLM.
+
+    Attend la fin des travaux du LLM en cours (tours du graphe, quiz), puis prend le verrou de
+    génération d'``agents/llm.py`` : un tour lancé pendant ce temps attend la fin du bloc (une page
+    de VLM, ~2 min sur CPU), et ``llm_occupe()`` est vrai (pas de justification de ressources).
+    """
+    while _occupations > 0:
+        time.sleep(intervalle)
+    with llm._verrou:  # noqa: SLF001 — même verrou que les générations d'agents/llm.py
+        yield
 
 
 class DelaiDepasse(TimeoutError):
@@ -339,7 +378,8 @@ async def executer_avec_progression(
 
     def travail() -> None:
         try:
-            _derouler(state, g, lambda e: poster("ev", e))
+            with occupation_llm():
+                _derouler(state, g, lambda e: poster("ev", e))
         except BaseException as e:  # transmis au client asynchrone
             poster("erreur", e)
         finally:
@@ -390,7 +430,8 @@ def quiz_verifie(
     quiz sur tout le cours ; ``GET /quiz`` a besoin de la liste de ``QCM`` : on applique donc
     les mêmes contrôles (``verifier_qcm``) à la sortie de ``generer_quiz_detaille``.
     """
-    resultat = qz.generer_quiz_detaille(course_id, slide, n, niveau_bloom, langue=langue)
+    with occupation_llm():
+        resultat = qz.generer_quiz_detaille(course_id, slide, n, niveau_bloom, langue=langue)
     textes = texte_sources([q.source for q in resultat.qcm], qz.charger_cours)
     retenus = []
     for q in resultat.qcm:
@@ -415,9 +456,12 @@ __all__ = [
     "critic_actif",
     "delimiter_formules",
     "executer_avec_progression",
+    "exclusivite_llm",
     "executer_tour",
     "graphe",
     "indexer_cours_depose",
+    "llm_occupe",
+    "occupation_llm",
     "mode_qa",
     "repli_qa",
     "quiz_verifie",

@@ -2,6 +2,8 @@
 
 Responsable : Ali — tâches A1, A3, A7 (voir la répartition des tâches).
 
+Voir aussi : [A7 — Lecture audio](#a7--lecture-audio-locale-piper-tts-apittspy) et [`GET /resources` rapide](#get-resources-rapide-t1-27-apiressourcespy).
+
 ## A1 — API factice
 
 Routes (données factices tirées de `schemas/exemples/exemple_cours.json`) :
@@ -16,7 +18,8 @@ Routes (données factices tirées de `schemas/exemples/exemple_cours.json`) :
 | GET | `/slide/{id}/explain?niveau=debutant\|intermediaire\|avance` | `AgentResponse` |
 | POST | `/ask` (body : `course_id`, `slide_courante`, `question`, `niveau`, `langue`) | `AgentResponse` avec sources `[Slide N]` |
 | GET | `/quiz?course_id=&slide=` | `list[QCM]` |
-| GET | `/resources?slide_id=` | `list[Ressource]` |
+| GET | `/slide/{id}/audio?niveau=&langue=` | WAV de l'explication lue par Piper (A7) |
+| GET | `/resources?slide_id=&niveau=&langue=` | `list[Ressource]` (réponse immédiate, T1 #27) |
 
 Les types viennent de `schemas/models.py` ; `QCM`, `Ressource` et `AskRequest`, absents du
 contrat commun, sont définis dans `api/models.py`. CORS est ouvert aux origines locales du
@@ -54,7 +57,7 @@ construire_graphe({"expliquer": explainer_agent, "quiz": quiz_verifie_agent,
   liste de `{"role": "utilisateur" | "tuteur", "contenu": "…"}`, 40 messages au plus, envoyée par la page Cours) :
   le router du graphe choisit l'agent ; `agent` de la réponse = nœud utilisé (`qa`, `explainer`, `quiz`, `resources`).
 - `GET /quiz` : QCM de l'agent Quiz (A2) filtrés par `verifier_qcm` du Critic (O3).
-- `/resources`, `/flashcards*` : inchangés.
+- `/flashcards*` : inchangés ; `/resources` : voir « `GET /resources` rapide » plus bas.
 
 ### `API_CRITIC` (`.env`)
 
@@ -153,3 +156,122 @@ mais internet disponible déclenche son téléchargement (~2,3 Go, une seule foi
 `API_INGESTION` (`.env`) : `rapide` (défaut), `texte` (texte seul) ou `complet` (`ingestion.ingest` :
 + VLM H2 et H3 par LLM, plusieurs minutes). Temps mesurés sur CPU en mode `rapide` : PDF texte de
 32 slides ≈ 2 s ; PDF scanné de 8 slides (OCR) ≈ 18 s ; indexation : selon bge-m3.
+
+### Enrichissement VLM des cours scannés (`API_VLM`)
+
+Sur un PDF scanné (manuscrit), l'OCR de H1 est écarté et seul le VLM (H2) peut décrire les slides.
+Si `ingestion.vlm.est_scanne(course)` est vrai après l'ingestion rapide, le cours passe **quand même
+`pret` tout de suite** (`message` : « … ; enrichissement des figures en cours »), puis en tâche de fond
+(consigne de Ghayth et Both) :
+
+```python
+course = enrich_with_vlm(course)                       # H2 : figures + formules
+course = build_course_map(course, utiliser_llm=False)  # H3 : concepts mis à jour
+graphe.indexer_cours_depose(course)                    # B2 : réindexation sans doublon
+```
+
+puis `data/processed/<id>/course.json` est réécrit, et les caches du cours vidés (explications de
+`/explain` et `/audio`, justifications de `/resources`). Jamais de nouveau `VectorStore` : la
+réindexation passe par la base Qdrant de l'API (un seul processus).
+
+- **Un seul enrichissement à la fois** (file d'attente), et **pas en même temps que le LLM local** :
+  chaque page attend la fin des tours du graphe / quiz en cours, puis réserve le CPU
+  (`api.graphe.exclusivite_llm`). Une explication demandée pendant l'enrichissement attend au plus
+  une page (~2 min sur CPU) ; `/resources` répond alors avec les justifications simples.
+- **Suivi** : champ `enrichissement` de `GET /upload/{tache}/statut`, et
+  `GET /course/{id}/enrichissement` (pour la page Cours) :
+  `{"etat": "en_cours", "page": 3, "total": 8, "minutes_restantes": 10, "message": ""}`.
+  `etat` : `attente` (file VLM) → `en_cours` (page n / total) → `enrichi` ; `aucun` si rien n'a été
+  lancé pour ce cours depuis le démarrage de l'API.
+- **Erreur VLM** (modèle GGUF absent, aucune page analysée, exception) : `etat: "erreur"` avec le
+  message ; le cours reste `pret`, tel qu'ingéré (non enrichi), et utilisable.
+- Les pages Dépôt et Cours affichent cet état (FR/EN/AR) et rechargent le cours une fois enrichi.
+
+`API_VLM` (`.env`) : `auto` (défaut : seulement pour les cours scannés) ou `off`. Rien n'est lancé en
+mode `API_INGESTION=complet` (H2 déjà fait) ni `texte` (pas d'OCR, donc jamais « scanné »). Modèle et
+backend du VLM : variables `VLM_*` (`ingestion/README.md`).
+
+## A7 — Lecture audio locale (Piper TTS, `api/tts.py`)
+
+Règle d'équipe : aucune API externe. La synthèse vocale tourne en local avec
+[Piper](https://github.com/OHF-Voice/piper1-gpl) (paquet `piper-tts`, onnxruntime sur CPU) ;
+pas d'edge-tts ni de gTTS.
+
+### Télécharger les voix (une seule fois)
+
+Une voix par langue, deux fichiers chacune (`<voix>.onnx` + `<voix>.onnx.json`) dans `models/piper/`
+(dossier `TTS_VOIX_DIR`, ignoré par Git comme tout `models/`) :
+
+| Langue | Voix | Taille |
+|---|---|---|
+| fr | `fr_FR-siwis-medium` | ~63 Mo |
+| en | `en_US-lessac-medium` | ~63 Mo |
+| ar | `ar_JO-kareem-medium` | ~63 Mo |
+
+```bash
+pip install piper-tts
+python -m piper_tts.download_voices --download-dir models/piper fr_FR-siwis-medium en_US-lessac-medium ar_JO-kareem-medium
+```
+
+Ou à la main depuis Hugging Face ([rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices),
+[écouter les voix](https://rhasspy.github.io/piper-samples/)) : pour chaque voix, le `.onnx` **et** le `.onnx.json` :
+
+- https://huggingface.co/rhasspy/piper-voices/tree/main/fr/fr_FR/siwis/medium
+- https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/medium
+- https://huggingface.co/rhasspy/piper-voices/tree/main/ar/ar_JO/kareem/medium
+
+```bash
+# exemple (curl), même schéma pour les deux autres voix
+curl -L -o models/piper/fr_FR-siwis-medium.onnx      https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
+curl -L -o models/piper/fr_FR-siwis-medium.onnx.json https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json
+```
+
+Ensuite, plus aucun accès réseau. Variables (`.env`) : `TTS_VOIX_DIR` (défaut `models/piper`),
+`TTS_VOIX_FR` / `TTS_VOIX_EN` / `TTS_VOIX_AR` (autre voix Piper, nom sans `.onnx`), `TTS_TIMEOUT`
+(120 s par défaut).
+
+### `GET /slide/{id}/audio?niveau=&langue=`
+
+1. Voix de la langue (`langue`, sinon langue du cours ; `mixte` → voix française) vérifiée **d'abord** :
+   absente → 503 avec la commande d'installation, sans lancer le LLM.
+2. Texte : l'explication déjà obtenue par `/slide/{id}/explain` (cache serveur `api/explications.py`,
+   en mémoire et dans `data/cache/explications/`), sinon générée par le graphe puis gardée. Les messages
+   de repli (`indisponible`) ne sont jamais gardés ni lus.
+3. Nettoyage (`tts.nettoyer_texte`) : Markdown retiré (titres, gras, listes, liens, code), citations
+   `[Slide N]` retirées, formules LaTeX lues simplement dans la langue (`\frac{a}{b}` → « a sur b »,
+   `x^2` → « x au carré », `\hat{y}_i` → « y chapeau i », `\sum_{i=1}^{m}` → « pour i égal 1 jusqu'à m,
+   la somme de », lettres grecques…).
+4. WAV (mono 16 bits, 22 050 Hz) en cache dans `data/audio_cache/` (ignoré par Git), nommé
+   `<slide>__<niveau>__<langue>__<hash>.wav` (hash du texte lu et de la voix) : une explication
+   modifiée donne un nouveau fichier.
+
+| Cas | Réponse |
+|---|---|
+| cours / slide inconnu | 404 |
+| niveau / langue invalide | 422 |
+| voix absente, `piper-tts` non installé, échec de Piper, explication indisponible (LLM absent) | 503 + `detail` |
+| explication au-delà de `API_TIMEOUT_LLM`, synthèse au-delà de `TTS_TIMEOUT` | 504 |
+
+Mesures (CPU, voix `fr_FR-siwis-medium`) : ~11 s d'audio synthétisées en ~2 s (voix déjà chargée,
+~7 s au premier appel avec le chargement) ; depuis le cache, < 10 ms.
+
+Frontend : bouton « Écouter » sous l'explication (`frontend/src/components/LectureAudio.tsx`), actif
+quand l'explication est prête : préparation (clic = annuler), lecture, pause / reprise, dans la langue
+de l'interface (FR/EN/AR) ; le WAV est gardé en mémoire pour la session.
+
+## `GET /resources` rapide (T1 #27, `api/ressources.py`)
+
+Mesure avant correction (CPU, Qwen2.5-3B Q4) : cours + catalogue + sélection ≈ 10 ms ; justification
+par le LLM ≈ 6 s de chargement du modèle + 25-30 s de génération, et plusieurs minutes si une
+explication occupait déjà le LLM (`agents/llm.py` sérialise les appels). Désormais :
+
+- catalogue `data/ressources/catalogue.json` lu une seule fois (redémarrer l'API après l'avoir modifié) ;
+- justifications du LLM en cache par (slide, niveau, langue, ressources choisies) ;
+- LLM occupé (tour du graphe ou quiz en cours) ou non configuré : réponse immédiate avec les
+  justifications simples (« Couvre : … »), rien n'est mis en file d'attente sur le LLM ;
+- LLM libre : justification lancée en tâche de fond, attendue au plus `API_RESSOURCES_ATTENTE`
+  secondes (2 par défaut) par l'appel qui la lance ; sinon justifications simples tout de suite, et
+  celles du LLM servent aux appels suivants (une seule justification par LLM à la fois).
+
+En-tête `X-Justifications` : `llm` | `cache` | `simples` | `recherche`. Mesuré : ≈ 2 s au premier
+appel (au lieu de ~30 s), puis < 10 ms depuis le cache.

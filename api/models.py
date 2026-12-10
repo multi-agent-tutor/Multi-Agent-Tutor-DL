@@ -125,6 +125,22 @@ class ReviewRequest(_Base):
 
 
 EtatDepot = Literal["attente", "lecture", "carte", "indexation", "pret", "erreur"]
+EtatEnrichissement = Literal["aucun", "attente", "en_cours", "enrichi", "erreur"]
+
+
+class EnrichissementVLM(_Base):
+    """Enrichissement VLM d'un cours scanné, après qu'il est ``pret`` (``api/depot.py``).
+
+    ``attente`` (file VLM) → ``en_cours`` (``page`` / ``total``, ~2 min par page sur CPU) → ``enrichi``,
+    ou ``erreur`` (``message`` ; le cours reste utilisable, non enrichi). ``aucun`` : rien de lancé
+    pour ce cours depuis le démarrage de l'API (``GET /course/{id}/enrichissement``).
+    """
+
+    etat: EtatEnrichissement = "aucun"
+    page: int = 0
+    total: int = 0
+    minutes_restantes: int | None = None
+    message: str = ""
 
 
 class TacheDepot(_Base):
@@ -144,6 +160,8 @@ class TacheDepot(_Base):
     indexe: bool = False
     avertissement: str | None = None
     durees: dict[str, float] = Field(default_factory=dict, description="Secondes par étape terminée")
+    enrichissement: EnrichissementVLM | None = Field(
+        default=None, description="Enrichissement VLM en tâche de fond (cours scannés), sinon null")
 
 
 class CoursResume(_Base):
@@ -161,7 +179,9 @@ __all__ = [
     "AskRequest",
     "CarteSRS",
     "CoursResume",
+    "EnrichissementVLM",
     "EtatDepot",
+    "EtatEnrichissement",
     "EtatSM2",
     "Flashcard",
     "NiveauBloom",

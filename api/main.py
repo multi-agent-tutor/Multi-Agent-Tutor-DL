@@ -4,10 +4,13 @@
   Q&A (B3, bouchon tant qu'il n'est pas mergé), Quiz vérifié, Resources, boucle Critic (O3).
   Avec ``?stream=1`` ou ``Accept: text/event-stream``, réponse en SSE (progression puis réponse).
 - ``GET /quiz`` : QCM de l'agent Quiz (A2) filtrés par le Critic (O3).
-- ``GET /resources`` (A4), ``GET /flashcards`` (A2), ``/flashcards/save|due|export`` et
+- ``GET /slide/{id}/audio`` (A7) : explication lue par Piper TTS en local (WAV, ``api/tts.py``).
+- ``GET /resources`` (A4, réponse immédiate : ``api/ressources.py``), ``GET /flashcards`` (A2), ``/flashcards/save|due|export`` et
   ``/flashcards/{id}/review`` (SM-2, A6).
 - ``POST /upload`` (202) : fichier contrôlé (415 / 413 / 422), puis ingestion H1 + H3 et indexation
   B2 en tâche de fond (``api/depot.py``), suivies par ``GET /upload/{tache}/statut``.
+  Cours scanné : enrichissement VLM (H2 → H3 → B2) ensuite, suivi par le statut et
+  ``GET /course/{id}/enrichissement`` (``API_VLM=auto|off``).
 - Cours : ceux de l'API, de ``data/processed/`` (ingérés) et le cours d'exemple ; ``GET /courses``
   les liste, ``GET /course/{id}/{chemin}`` sert leurs images (rendu PNG des slides).
 - 504 si le LLM local dépasse ``API_TIMEOUT_LLM`` secondes (400 par défaut).
@@ -21,7 +24,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import date
 from pathlib import Path
 from typing import Annotated
@@ -36,14 +39,16 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from agents import llm, srs
 from agents import quiz as qz
 from agents.quiz import brancher_cours, charger_cours, generer_flashcards
-from agents.resources import charger_slide, chercher_ressources
-from api import depot
+from agents.resources import charger_slide
+from api import depot, explications, tts
 from api import graphe as tuteur
+from api import ressources as rs
 from api.models import (
     QCM,
     AskRequest,
     CarteSRS,
     CoursResume,
+    EnrichissementVLM,
     Flashcard,
     NiveauBloom,
     ReponseTuteur,
@@ -109,7 +114,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
     # Lisibles par le frontend (A5) : raison d'un quiz vide, nom du fichier Anki exporté.
-    expose_headers=["X-Quiz-Message", "Content-Disposition", "X-Temps-Reponse"],
+    expose_headers=["X-Quiz-Message", "Content-Disposition", "X-Temps-Reponse", "X-Justifications"],
 )
 
 
@@ -205,6 +210,13 @@ def get_course(course_id: str) -> Course:
     return _cours(course_id)
 
 
+@app.get("/course/{course_id}/enrichissement", response_model=EnrichissementVLM)
+def enrichissement_cours(course_id: Annotated[str, PathParam(pattern=COURSE_ID_PATTERN)]) -> EnrichissementVLM:
+    """Enrichissement VLM d'un cours déposé (scanné) : ``aucun``, ``attente``, ``en_cours``, ``enrichi`` ou ``erreur``."""
+    e = depot.enrichissement(course_id)
+    return EnrichissementVLM() if e is None else EnrichissementVLM.model_validate(e.statut())
+
+
 @app.get("/course/{course_id}/{chemin:path}", response_class=FileResponse)
 def fichier_cours(
     course_id: Annotated[str, PathParam(pattern=COURSE_ID_PATTERN)],
@@ -270,7 +282,10 @@ def _sse(donnees: dict | str, evenement: str | None = None) -> str:
     return f"{tete}data: {corps}\n\n"
 
 
-async def _flux(state: TutorState, route: str) -> AsyncIterator[str]:
+Memoriser = Callable[[AgentResponse], None] | None
+
+
+async def _flux(state: TutorState, route: str, memoriser: Memoriser = None) -> AsyncIterator[str]:
     """Flux SSE : ``event: progression`` (JSON sans ``token`` ni ``reponse``, ignoré du texte
     affiché), ``: ping`` toutes les 15 s, puis l'``AgentResponse`` final et ``[DONE]``.
     En cas d'erreur : ``event: erreur`` ({statut, detail}) puis une réponse de secours."""
@@ -280,6 +295,8 @@ async def _flux(state: TutorState, route: str) -> AsyncIterator[str]:
             if ev is None:
                 yield ": ping\n\n"
             elif ev.reponse is not None:
+                if memoriser is not None:
+                    memoriser(ev.reponse)
                 yield _sse(ev.reponse.model_dump(mode="json"))
             else:
                 yield _sse({"etape": ev.etape, "message": tuteur.MESSAGES_ETAPES.get(ev.etape, ""),
@@ -287,7 +304,10 @@ async def _flux(state: TutorState, route: str) -> AsyncIterator[str]:
     except tuteur.DelaiDepasse as e:
         log.warning("%s : %s", route, e)
         yield _sse({"statut": 504, "detail": str(e)}, "erreur")
-        yield _sse(_secours_delai(state, e).model_dump(mode="json"))
+        secours = _secours_delai(state, e)
+        if memoriser is not None:  # brouillon non vérifié : gardé comme le fait le frontend
+            memoriser(secours)
+        yield _sse(secours.model_dump(mode="json"))
     except llm.LLMIndisponible as e:
         log.warning("%s : LLM indisponible : %s", route, e)
         yield _sse({"statut": 503, "detail": str(e)}, "erreur")
@@ -296,10 +316,10 @@ async def _flux(state: TutorState, route: str) -> AsyncIterator[str]:
     log.info("%s (SSE) terminé en %.2f s", route, time.perf_counter() - debut)
 
 
-async def _repondre(state: TutorState, route: str, flux: bool) -> Response:
+async def _repondre(state: TutorState, route: str, flux: bool, memoriser: Memoriser = None) -> Response:
     if flux:
         return StreamingResponse(
-            _flux(state, route),
+            _flux(state, route, memoriser),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -312,6 +332,9 @@ async def _repondre(state: TutorState, route: str, flux: bool) -> Response:
     except llm.LLMIndisponible as e:
         log.warning("%s : LLM indisponible : %s", route, e)
         reponse = _repli(state, MOTIF_INDISPONIBLE)
+    else:
+        if memoriser is not None:
+            memoriser(reponse)
     log.info("%s : graphe en %.2f s (agent %s)", route, time.perf_counter() - debut, reponse.agent)
     return JSONResponse(reponse.model_dump(mode="json"))
 
@@ -327,17 +350,86 @@ async def explain(
     stream: Annotated[bool, Query(description=DESCRIPTION_FLUX)] = False,
     accept: Annotated[str | None, Header()] = None,
 ) -> Response:
-    """Explication de la slide par l'Explainer (O2), vérifiée par le Critic (O3)."""
+    """Explication de la slide par l'Explainer (O2), vérifiée par le Critic (O3).
+
+    Chaque explication obtenue est gardée (``api/explications.py``) pour ``/slide/{id}/audio``.
+    """
+    state = _etat_explication(slide_id, niveau, langue)
+
+    def memoriser(reponse: AgentResponse) -> None:
+        explications.ecrire(slide_id, niveau, state.langue_reponse, reponse)
+
+    return await _repondre(state, "explain", _veut_flux(stream, accept), memoriser)
+
+
+def _etat_explication(slide_id: str, niveau: Niveau, langue: Langue | None) -> TutorState:
     course_id, _, numero = slide_id.rpartition("__s")
     cours = _verifier_cible(course_id, int(numero))
-    state = TutorState(
+    return TutorState(
         course_id=course_id,
         slide_courante=int(numero),
         niveau=niveau,
         langue_reponse=langue or cours.langue,
         intention="expliquer",
     )
-    return await _repondre(state, "explain", _veut_flux(stream, accept))
+
+
+@app.get(
+    "/slide/{slide_id}/audio",
+    response_class=FileResponse,
+    responses={200: {"content": {"audio/wav": {}}, "description": "Explication lue (WAV)"},
+               503: {"description": "Voix Piper absente ou synthèse impossible"}},
+)
+async def audio(
+    slide_id: Annotated[str, PathParam(pattern=SLIDE_ID_PATTERN)],
+    niveau: Niveau = "intermediaire",
+    langue: Langue | None = None,
+) -> FileResponse:
+    """Explication de la slide lue par Piper TTS (A7), 100 % locale, en WAV.
+
+    Texte : l'explication déjà obtenue (cache de ``/explain``), sinon générée par le graphe ; lue sans
+    Markdown ni citations ``[Slide N]``, formules lues simplement. WAV en cache (``data/audio_cache/``).
+    404 cours/slide inconnu, 503 voix absente (``TTS_VOIX_DIR``) ou explication indisponible,
+    504 au-delà de ``API_TIMEOUT_LLM`` (explication) ou ``TTS_TIMEOUT`` (synthèse).
+    """
+    state = _etat_explication(slide_id, niveau, langue)
+    langue_lue = state.langue_reponse
+    try:  # avant toute génération : inutile de faire tourner le LLM plusieurs minutes pour rien
+        await run_in_threadpool(tts.verifier_voix, langue_lue)
+    except tts.VoixAbsente as e:
+        log.warning("audio : %s", e)
+        raise HTTPException(status_code=503, detail=str(e)) from e
+
+    reponse = explications.lire(slide_id, niveau, langue_lue)
+    if reponse is None:
+        try:
+            reponse = await tuteur.executer_tour(state)
+        except tuteur.DelaiDepasse as e:
+            log.warning("audio : %s", e)
+            raise HTTPException(status_code=504, detail=str(e)) from e
+        except llm.LLMIndisponible as e:
+            log.warning("audio : LLM indisponible : %s", e)
+            raise HTTPException(status_code=503, detail=f"Explication indisponible : {e}") from e
+        explications.ecrire(slide_id, niveau, langue_lue, reponse)
+
+    try:
+        chemin = await asyncio.wait_for(
+            run_in_threadpool(tts.fichier_audio, slide_id, niveau, langue_lue, reponse.reponse),
+            tts.timeout_tts(),
+        )
+    except asyncio.TimeoutError as e:
+        raise HTTPException(status_code=504, detail=f"la synthèse vocale n'a pas abouti en "
+                                                    f"{tts.timeout_tts():.0f} s") from e
+    except tts.TTSIndisponible as e:
+        log.warning("audio : %s", e)
+        raise HTTPException(status_code=503, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=503, detail=f"Rien à lire pour cette explication ({e}).") from e
+    except Exception as e:  # noqa: BLE001 — #32 : jamais de 500 sans en-tête CORS
+        log.error("audio : erreur inattendue : %r", e, exc_info=True)
+        raise HTTPException(status_code=503, detail=f"Lecture audio indisponible : erreur interne "
+                                                    f"({e.__class__.__name__}).") from e
+    return FileResponse(chemin, media_type="audio/wav", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.post("/ask", response_model=ReponseTuteur)
@@ -471,14 +563,22 @@ def _verifier_cible(course_id: str, slide: int | None) -> Course:
 
 @app.get("/resources", response_model=list[Ressource])
 def resources(
+    response: Response,
     slide_id: Annotated[str, Query(pattern=SLIDE_ID_PATTERN)],
     niveau: Niveau = "intermediaire",
     langue: Langue = "fr",
 ) -> list[Ressource]:
-    """Ressources externes pour une slide (A4) : catalogue local, sans appel réseau."""
+    """Ressources externes pour une slide (A4) : catalogue local, sans appel réseau.
+
+    Réponse immédiate (T1 #27) : justifications du LLM si elles sont en cache ou prêtes en
+    ``API_RESSOURCES_ATTENTE`` s, sinon justifications simples. En-tête ``X-Justifications`` :
+    ``llm`` | ``cache`` | ``simples`` | ``recherche``.
+    """
     s = _slide_par_id(slide_id)
     state = TutorState(course_id=s.course_id, slide_courante=s.numero, niveau=niveau, langue_reponse=langue)
-    return chercher_ressources(state, charger=_slide_connue)
+    liste, origine = rs.chercher(state, _slide_connue)
+    response.headers["X-Justifications"] = origine
+    return liste
 
 
 def _slide_connue(course_id: str, numero: int) -> Slide | None:
