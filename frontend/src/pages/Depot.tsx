@@ -1,32 +1,41 @@
 // Page Dépôt (maquette D2 depot.html) : glisser-déposer ou choix d'un PPTX/PDF, POST /upload avec suivi
-// (envoi avec progression, traitement, erreur, annulation), puis ouverture du cours dans la page Cours.
+// de l'envoi, puis des vraies étapes du serveur (GET /upload/{tache}/statut : lecture H1, carte H3,
+// indexation B2), erreur, annulation, puis ouverture du cours dans la page Cours.
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { api, ErreurApi, estAnnulation } from "../api";
 import { Icone } from "../components/Icones";
 import { Mascotte, type EtatMascotte } from "../components/Mascotte";
 import { useLangue, type CleTexte } from "../i18n";
 import { lireRecents, retirerRecent, type CoursRecent } from "../recents";
-import type { Course, LangueUI, Niveau } from "../types";
+import type { Course, EtatDepot, LangueUI, Niveau } from "../types";
 
 const TAILLE_MAX = 50 * 1024 * 1024; // maquette : 50 Mo au plus
 const EXTENSIONS = ["pdf", "pptx"] as const;
 const ACCEPT = ".pdf,.pptx,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation";
-/** Étapes de l'analyse côté API (ingestion H1, OCR, VLM H2, index RAG B1). */
-const ETAPES: { cle: CleTexte; agent: string }[] = [
-  { cle: "e1", agent: "Ingestion" },
-  { cle: "e2", agent: "OCR" },
-  { cle: "e3", agent: "VLM" },
-  { cle: "e4", agent: "RAG" },
+/** Étapes réelles du dépôt côté API (api/depot.py), dans l'ordre. */
+const ETAPES: { cle: CleTexte; agent: string; etats: EtatDepot[] }[] = [
+  { cle: "e1", agent: "Ingestion", etats: ["attente", "lecture"] },
+  { cle: "e3", agent: "H3", etats: ["carte"] },
+  { cle: "e4", agent: "RAG", etats: ["indexation"] },
 ];
-/** L'API ne renvoie pas d'avancement par étape : celles-ci avancent à ce rythme, la dernière attend la réponse. */
-const RYTHME_ETAPES_MS = 1400;
+/** Intervalle d'interrogation de GET /upload/{tache}/statut. */
+const INTERVALLE_STATUT_MS = 800;
 
 type Etat =
   | { nom: "choix" }
   | { nom: "pret-a-envoyer" }
   | { nom: "envoi"; fraction: number }
-  | { nom: "traitement"; etape: number }
-  | { nom: "termine"; cours: Course };
+  | { nom: "traitement"; etat: EtatDepot }
+  | { nom: "termine"; cours: Course; avertissement: string | null };
+
+/** Attendre `ms` millisecondes, ou rejeter tout de suite si `signal` est annulé. */
+function attendre(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resoudre, rejeter) => {
+    if (signal.aborted) return rejeter(new DOMException("Annulé", "AbortError"));
+    const id = setTimeout(resoudre, ms);
+    signal.addEventListener("abort", () => (clearTimeout(id), rejeter(new DOMException("Annulé", "AbortError"))), { once: true });
+  });
+}
 
 interface Props {
   niveau: Niveau;
@@ -80,17 +89,6 @@ export function PageDepot({ niveau, surNiveau, surCours, surPage }: Props) {
     };
   }, []);
 
-  // Étapes de traitement : avancent seules, la dernière reste « en cours » jusqu'à la réponse de l'API.
-  const enTraitement = etat.nom === "traitement";
-  useEffect(() => {
-    if (!enTraitement) return;
-    const id = setInterval(
-      () => setEtat((e) => (e.nom === "traitement" && e.etape < ETAPES.length - 1 ? { ...e, etape: e.etape + 1 } : e)),
-      RYTHME_ETAPES_MS,
-    );
-    return () => clearInterval(id);
-  }, [enTraitement]);
-
   useEffect(() => {
     if (etat.nom === "pret-a-envoyer") lancer.current?.focus();
     if (etat.nom === "termine") ouvrir.current?.focus();
@@ -122,15 +120,23 @@ export function PageDepot({ niveau, surNiveau, surCours, surPage }: Props) {
     setEtat({ nom: "envoi", fraction: 0 });
     humeur("reflechit");
     try {
-      const cours = await api.televerser(fichier, {
+      let tache = await api.televerser(fichier, {
         langue: langueCours === "auto" ? undefined : langueCours,
         surEnvoi: (fraction) => setEtat((e) => (e.nom === "envoi" ? { nom: "envoi", fraction } : e)),
-        surTraitement: () => setEtat({ nom: "traitement", etape: 0 }),
+        surTraitement: () => setEtat({ nom: "traitement", etat: "attente" }),
         signal: ctrl.signal,
       });
+      // L'API répond 202 : la lecture, la carte et l'indexation continuent sur le serveur.
+      while (tache.etat !== "pret" && tache.etat !== "erreur") {
+        setEtat({ nom: "traitement", etat: tache.etat });
+        await attendre(INTERVALLE_STATUT_MS, ctrl.signal);
+        tache = await api.statutDepot(tache.tache, ctrl.signal);
+      }
+      if (tache.etat === "erreur" || !tache.cours) throw new ErreurApi(tache.message || tache.etat, 0);
+      const cours = tache.cours;
       surCours(cours);
       setRecents(lireRecents());
-      setEtat({ nom: "termine", cours });
+      setEtat({ nom: "termine", cours, avertissement: tache.indexe ? null : tache.avertissement });
       humeur("");
     } catch (e) {
       setEtat({ nom: "pret-a-envoyer" });
@@ -177,7 +183,12 @@ export function PageDepot({ niveau, surNiveau, surCours, surPage }: Props) {
 
   const ext = fichier?.name.split(".").pop()?.toLowerCase();
   const pourcent = etat.nom === "envoi" ? Math.round(etat.fraction * 100) : 100;
-  const etapeCourante = etat.nom === "traitement" ? etat.etape : etat.nom === "termine" ? ETAPES.length : -1;
+  const etapeCourante =
+    etat.nom === "traitement"
+      ? Math.max(0, ETAPES.findIndex((e) => e.etats.includes(etat.etat)))
+      : etat.nom === "termine"
+        ? ETAPES.length
+        : -1;
 
   return (
     <main className="page-depot">
@@ -339,6 +350,12 @@ export function PageDepot({ niveau, surNiveau, surCours, surPage }: Props) {
               </svg>
               <span>{t("local")}</span>
             </span>
+            {etat.avertissement && (
+              <p className="avertissement-depot" role="status">
+                <Icone nom="alerte" />
+                <span>{t("non-indexe")}</span>
+              </p>
+            )}
             <div className="actions-depot">
               <button ref={ouvrir} className="bouton principal" type="button" onClick={() => surPage("cours")}>
                 <Icone nom="cours" />

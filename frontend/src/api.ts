@@ -9,6 +9,7 @@ import type {
   Niveau,
   QCM,
   Ressource,
+  TacheDepot,
 } from "./types";
 import { slideId } from "./types";
 
@@ -151,8 +152,9 @@ export const api = {
 
   /**
    * POST /upload avec suivi : `surEnvoi(fraction)` pendant l'envoi du fichier (0 à 1), puis
-   * `surTraitement()` quand le fichier est reçu et que l'API l'analyse (aucune progression côté
-   * serveur : la réponse arrive d'un bloc). XMLHttpRequest, car fetch ne donne pas la progression d'envoi.
+   * `surTraitement()` quand le fichier est reçu. L'API répond 202 avec une tâche : l'ingestion
+   * et l'indexation continuent côté serveur, à suivre avec `statutDepot`.
+   * XMLHttpRequest, car fetch ne donne pas la progression d'envoi.
    */
   televerser(
     fichier: File,
@@ -162,11 +164,11 @@ export const api = {
       surTraitement?: () => void;
       signal?: AbortSignal;
     } = {},
-  ): Promise<Course> {
+  ): Promise<TacheDepot> {
     return new Promise((resoudre, rejeter) => {
       const donnees = new FormData();
       donnees.append("fichier", fichier);
-      if (langue) donnees.append("langue", langue); // ignoré par l'API tant que l'ingestion n'est pas branchée
+      if (langue) donnees.append("langue", langue);
       const xhr = new XMLHttpRequest();
       xhr.open("POST", `${API_URL}/upload`);
       xhr.responseType = "text";
@@ -182,7 +184,7 @@ export const api = {
         } catch {
           /* corps non JSON */
         }
-        if (xhr.status >= 200 && xhr.status < 300 && corps) return resoudre(corps as Course);
+        if (xhr.status >= 200 && xhr.status < 300 && corps) return resoudre(corps as TacheDepot);
         const detail = (corps as { detail?: unknown } | null)?.detail;
         const message =
           typeof detail === "string"
@@ -199,6 +201,10 @@ export const api = {
       xhr.send(donnees);
     });
   },
+
+  /** GET /upload/{tache}/statut : étape réelle du dépôt (lecture, carte, indexation, prêt, erreur). */
+  statutDepot: (tache: string, signal?: AbortSignal) =>
+    json<TacheDepot>(`/upload/${encodeURIComponent(tache)}/statut`, { signal }),
 
   /** Réponse brute de /slide/{id}/explain, à passer à `lireReponseAgent`. */
   expliquer: (courseId: string, numero: number, niveau: Niveau, signal?: AbortSignal) =>
@@ -242,8 +248,8 @@ export const api = {
 
 /**
  * URL du rendu PNG d'une slide (`Slide.image_rendu`, chemin relatif à data/processed/<course_id>/,
- * produit par l'ingestion H1). Route attendue côté API : GET /course/{course_id}/{chemin}.
- * Tant que l'API ne la sert pas, l'image échoue et la page Cours garde l'affichage texte.
+ * produit par l'ingestion H1), servi par GET /course/{course_id}/{chemin}. Sans rendu (cours
+ * d'exemple, ingestion « texte »), l'image échoue et la page Cours garde l'affichage texte.
  */
 export function urlImageSlide(courseId: string, imageRendu: string): string {
   const chemin = imageRendu.replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/");

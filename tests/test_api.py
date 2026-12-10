@@ -29,12 +29,13 @@ def _llm_fake(monkeypatch: pytest.MonkeyPatch) -> None:
     tuteur.graphe.cache_clear()
 
 
-def test_upload() -> None:
+def test_upload_pdf_corrompu() -> None:
+    """Le dépôt réel (ingestion, statut) est testé dans test_api_depot.py ; un faux PDF → 422 (#30)."""
     r = client.post(
         "/upload",
         files={"fichier": ("cours.pdf", b"%PDF-1.4 factice", "application/pdf")},
     )
-    assert r.status_code == 200 and Course.model_validate(r.json()).id == COURSE_ID
+    assert r.status_code == 422
 
 
 def test_get_course() -> None:

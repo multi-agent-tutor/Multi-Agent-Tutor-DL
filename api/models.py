@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from schemas.models import COURSE_ID_PATTERN, Langue, Message, Niveau, Source
+from schemas.models import COURSE_ID_PATTERN, Course, FormatSource, Langue, Message, Niveau, Source
 
 
 class _Base(BaseModel):
@@ -113,14 +113,49 @@ class ReviewRequest(_Base):
     qualite: int = Field(ge=0, le=5)
 
 
+EtatDepot = Literal["attente", "lecture", "carte", "indexation", "pret", "erreur"]
+
+
+class TacheDepot(_Base):
+    """Réponse de ``POST /upload`` (202) et de ``GET /upload/{tache}/statut``.
+
+    ``etat`` : ``attente`` → ``lecture`` (H1) → ``carte`` (H3) → ``indexation`` (B2) → ``pret``,
+    ou ``erreur`` (``message``). ``cours`` n'est rempli qu'à l'état ``pret``. ``indexe=False`` avec
+    un ``avertissement`` : le cours est utilisable, mais pas le Q&A sourcé (bge-m3 absent…).
+    """
+
+    tache: str
+    etat: EtatDepot
+    message: str = ""
+    nom_fichier: str
+    course_id: str = Field(pattern=COURSE_ID_PATTERN)
+    cours: Course | None = None
+    indexe: bool = False
+    avertissement: str | None = None
+    durees: dict[str, float] = Field(default_factory=dict, description="Secondes par étape terminée")
+
+
+class CoursResume(_Base):
+    """Un cours disponible (``GET /courses``) : cours d'exemple et cours ingérés (``data/processed``)."""
+
+    id: str = Field(pattern=COURSE_ID_PATTERN)
+    titre: str
+    format: FormatSource
+    langue: Langue
+    nombre_slides: int = Field(ge=1)
+
+
 __all__ = [
     "QCM",
     "AskRequest",
     "CarteSRS",
+    "CoursResume",
+    "EtatDepot",
     "EtatSM2",
     "Flashcard",
     "NiveauBloom",
     "Ressource",
     "ReviewRequest",
     "SaveFlashcardsRequest",
+    "TacheDepot",
 ]
