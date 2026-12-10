@@ -1,6 +1,6 @@
 # Soutenance (P1)
 
-Sources du deck de soutenance (13 slides, 1920×1080). La version en ligne est un artefact Claude privé
+Sources du deck de soutenance (16 slides, 1920×1080). La version en ligne est un artefact Claude privé
 d'Ons : https://claude.ai/artifact/TdG6y9g4wMPB2dwuRPSYVK
 
 - `deck.json` : ordre des slides ; `deck.css` : thème ; `slides/<id>.html` : une slide par fichier,
