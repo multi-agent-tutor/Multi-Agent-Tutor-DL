@@ -41,18 +41,51 @@ SEUIL_PERTINENCE = float(os.getenv("QA_SEUIL", "0.01"))
 K_PASSAGES = 5
 LONGUEUR_PASSAGE = 1200  # caractères gardés par passage dans le prompt (contexte du LLM limité)
 LONGUEUR_EXTRAIT = 200  # caractères gardés dans Source.extrait
-MAX_TOKENS = 512
+# O4 : 4 phrases au plus suffisent ; 512 laissait le modèle s'étendre (latence).
+MAX_TOKENS = 384
 
 CITATION = re.compile(r"\[\s*Slides?\s*(\d+(?:\s*[,;]\s*\d+)*)\s*\]", re.IGNORECASE)
 
 LANGUES = {"fr": "français", "en": "anglais", "ar": "arabe", "mixte": "la langue de la question"}
+# Repli sans LLM : l'introduction suit la langue de réponse (O5 : un cours anglais recevait du français).
+INTRO_REPLI = {
+    "fr": "Voici le passage du cours le plus pertinent :",
+    "en": "Here is the most relevant passage of the course:",
+    "ar": "إليك المقطع الأكثر صلة من الدرس:",
+}
 
+# O4 : la version B4 (« Si les passages ne permettent pas de répondre… ») faisait refuser le
+# modèle dès qu'il manquait un détail : 4 faux refus sur 18 alors que la bonne slide était
+# retrouvée. Le refus est maintenant réservé aux questions dont le sujet n'est dans aucun passage.
 SYSTEME = """Tu es le tuteur d'un cours. Tu réponds à la question de l'étudiant UNIQUEMENT à partir des passages du cours fournis.
 Règles :
 - N'utilise aucune connaissance extérieure aux passages.
-- Après chaque phrase ou affirmation, cite la slide d'où elle vient, au format [Slide N].
-- Si les passages ne permettent pas de répondre, réponds exactement : « {refus} »
-- Réponds en {langue}, de façon claire et concise (5 phrases au maximum)."""
+- Les lignes « Figure : » et « Formule : » décrivent les schémas, tableaux et formules de la slide : sers-t'en comme du texte.
+- Si un passage répond à la question, même en partie, réponds avec ce qu'il dit, sans rien ajouter.
+- Réponds exactement « {refus} » seulement si aucun passage ne parle du sujet de la question.
+- Après chaque phrase, cite la slide d'où elle vient, au format [Slide N].
+- Réponds en {langue}, de façon claire et concise (4 phrases au maximum)."""
+
+
+# O5 : un petit modèle (Qwen2.5-1.5B) recopie la phrase de refus qu'on lui propose, même quand le
+# passage répond (« Pourquoi un pas qui décroît ? » avec la slide « Choix du pas » sous les yeux).
+# Quand la recherche est sûre d'elle (``seuil_sans_refus``), le refus n'est donc plus proposé.
+SYSTEME_SANS_REFUS = """Tu es le tuteur d'un cours. Tu réponds à la question de l'étudiant UNIQUEMENT à partir des passages du cours fournis.
+Règles :
+- N'utilise aucune connaissance extérieure aux passages.
+- Les lignes « Figure : » et « Formule : » décrivent les schémas, tableaux et formules de la slide : sers-t'en comme du texte.
+- Réponds avec ce que disent les passages, sans rien ajouter.
+- Après chaque phrase, cite la slide d'où elle vient, au format [Slide N].
+- Réponds en {langue}, de façon claire et concise (4 phrases au maximum)."""
+
+
+def sans_question_recopiee(texte: str) -> str:
+    """Retire une première ligne qui recopie la question : elle finit par « ? » et ne cite rien
+    (Qwen2.5-1.5B commence parfois sa réponse en reformulant la question)."""
+    premiere, _, reste = texte.strip().partition("\n")
+    if reste.strip() and premiere.rstrip().endswith("?") and not CITATION.search(premiere):
+        return reste.strip()
+    return texte.strip()
 
 
 class Recherche(Protocol):
@@ -121,8 +154,13 @@ class AgentQA:
         k: int = K_PASSAGES,
         max_tokens: int = MAX_TOKENS,
         generer: Callable[..., str] | None = None,
+        systeme: str = SYSTEME,
+        seuil_sans_refus: float | None = None,
     ) -> None:
         self.recherche = recherche
+        self.systeme = systeme  # gabarit avec {refus} et {langue} (O4 compare deux versions)
+        # Score du meilleur passage à partir duquel le refus n'est plus proposé au LLM (None : jamais).
+        self.seuil_sans_refus = seuil_sans_refus
         self.seuil = seuil
         self.k = k
         self.max_tokens = max_tokens
@@ -144,17 +182,21 @@ class AgentQA:
         if not passages:
             return AgentResponse(agent="qa", reponse=REPONSE_HORS_COURS, sources=[])
 
-        systeme = SYSTEME.format(refus=REPONSE_HORS_COURS, langue=LANGUES.get(langue, "français"))
+        sur = self.seuil_sans_refus is not None and passages[0].score >= self.seuil_sans_refus
+        gabarit = SYSTEME_SANS_REFUS if sur else self.systeme
+        systeme = gabarit.format(refus=REPONSE_HORS_COURS, langue=LANGUES.get(langue, "français"))
         try:
             prompt = construire_prompt(question, passages, corrections)
             texte = self._generer(systeme, prompt, max_tokens=self.max_tokens)
         except llm.LLMIndisponible as e:
             log.warning("LLM indisponible, repli extractif : %s", e)
             meilleur = passages[0].chunk
-            texte = f"Voici le passage du cours le plus pertinent : {meilleur.contenu[:400]} [Slide {meilleur.numero}]"
+            intro = INTRO_REPLI.get(langue, INTRO_REPLI["fr"])
+            texte = f"{intro} {meilleur.contenu[:400]} [Slide {meilleur.numero}]"
 
         if est_refus(texte):
             return AgentResponse(agent="qa", reponse=REPONSE_HORS_COURS, sources=[])
+        texte = sans_question_recopiee(texte)
 
         par_numero = {h.chunk.numero: h.chunk for h in passages}
         texte = nettoyer_citations(texte, set(par_numero))

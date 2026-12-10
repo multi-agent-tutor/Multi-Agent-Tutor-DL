@@ -230,8 +230,22 @@ def test_erreur_de_schema_ne_demande_pas_plus_court(monkeypatch: pytest.MonkeyPa
 
 
 def test_schema_explainer_borne() -> None:
-    """Cas réel qui faisait planter llama.cpp : le schéma Explication de l'Explainer (O2)."""
-    from agents.explainer import Explication
+    """Cas réel qui faisait planter llama.cpp : l'ancien schéma Explication de l'Explainer (O2).
+
+    L'Explainer n'a plus de ``maxLength`` (O5) ; le schéma d'origine est recopié ici pour garder
+    le cas de test de ``borner_schema``.
+    """
+
+    def texte(n: int) -> str:
+        return Field(json_schema_extra={"maxLength": n})  # type: ignore[return-value]
+
+    class Explication(BaseModel):
+        idee_cle: str = texte(220)
+        explication: str = texte(1100)
+        exemple: str = texte(500)
+        lien_precedente: str = texte(300)
+        a_retenir: list[str] = Field(min_length=1, json_schema_extra={
+            "maxItems": 3, "items": {"type": "string", "maxLength": 180}})
 
     def bornes(s: object) -> list[int]:
         if isinstance(s, dict):
@@ -287,3 +301,14 @@ def test_grammaires_reelles_convertibles(nom: str) -> None:
     if nom == "Jugement":
         assert schema["properties"]["affirmations"]["maxItems"] == critic.MAX_AFFIRMATIONS == 8
     assert _grammaire_valide(schema)
+
+
+@pytest.mark.parametrize(("brut", "attendu"), [
+    (r'{"a": "J(\theta) = \frac{1}{2m}"}', r"J(\theta) = \frac{1}{2m}"),
+    (r'{"a": "\beta, \rho, \nabla, \neq, \alpha"}', r"\beta, \rho, \nabla, \neq, \alpha"),
+    (r'{"a": "ligne\nSuite \\theta \"x\""}', 'ligne\nSuite \\theta "x"'),
+    (r'{"a": "é \underline{x}"}', "é \\underline{x}"),
+])
+def test_reparer_echappements_latex(brut: str, attendu: str) -> None:
+    """#33 : « \\theta » non échappé ne doit plus devenir tabulation + « heta »."""
+    assert json.loads(llm.reparer_echappements(brut))["a"] == attendu

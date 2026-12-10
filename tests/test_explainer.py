@@ -103,6 +103,8 @@ def test_prompt_contient_slide_voisines_figures_et_prerequis() -> None:
     assert "Formule : \\sigma(x)" in prompt
     assert "Slide précédente — [Slide 1] Le perceptron" in prompt
     assert "Slide suivante — [Slide 3] Rétropropagation" in prompt
+    # #29 : le texte de la slide suivante n'est pas donné, seulement son titre.
+    assert "Calcul du gradient couche par couche." not in prompt
     assert "Prérequis déjà vus : perceptron." in prompt
     assert "français" in prompt
 
@@ -192,7 +194,7 @@ def test_a_retenir_borne_a_trois(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_latex_casse_repare(monkeypatch: pytest.MonkeyPatch) -> None:
     _imposer(monkeypatch, {**EXPLICATION, "exemple": "\theta est le paramètre"})
     r = ex.expliquer_slide(TEST_ID, 2, charger=_charger)
-    assert r is not None and r.explication.exemple == "\\theta est le paramètre"
+    assert r is not None and r.explication.exemple == "$\\theta$ est le paramètre"
 
 
 def test_repli_sans_llm(sans_llm: None) -> None:
@@ -203,6 +205,18 @@ def test_repli_sans_llm(sans_llm: None) -> None:
     assert "ReLU, sigmoïde, tanh." in e.explication and "Figure : Courbe" in e.explication
     assert e.lien_precedente == "Fait suite à « Le perceptron »."
     assert e.a_retenir == ["fonction d'activation", "ReLU"]
+
+
+def test_repli_formules_delimitees_pour_katex(sans_llm: None) -> None:
+    r = ex.expliquer_slide(TEST_ID, 2, charger=_charger)
+    assert r is not None and "Formule : $\\sigma(x) = 1 / (1 + e^{-x})$" in r.explication.explication
+    # Le prompt, lui, garde la formule brute.
+    assert "Formule : \\sigma(x)" in ex.construire_prompt(COURS, 2, "fr", [])
+
+
+@pytest.mark.parametrize("brut,attendu", [("x^2", "$x^2$"), ("$x^2$", "$x^2$"), ("\\(a\\)", "\\(a\\)"), ("  ", "")])
+def test_formule_affichable(brut: str, attendu: str) -> None:
+    assert ex.formule_affichable(brut) == attendu
 
 
 def test_slide_ou_cours_absents() -> None:
@@ -261,3 +275,10 @@ def test_agent_slide_inexistante() -> None:
     etat = TutorState(course_id=COURSE_ID, slide_courante=1, question="explique la slide 40")
     sortie = ex.explainer_agent(etat)
     assert sortie["reponse"] == "La slide 40 n'existe pas dans ce cours."
+
+
+def test_formules_du_llm_delimitees_pour_katex(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#34 : une formule nue écrite par le modèle est entourée de $…$ pour le rendu KaTeX."""
+    _imposer(monkeypatch, {**EXPLICATION, "explication": r"On minimise J(\theta) = \frac{1}{2m} \sum e^2."})
+    r = ex.expliquer_slide(TEST_ID, 2, charger=_charger)
+    assert r is not None and r.explication.explication == r"On minimise $J(\theta) = \frac{1}{2m} \sum e^2$."

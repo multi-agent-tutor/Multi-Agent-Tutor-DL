@@ -18,6 +18,9 @@ Variables d'environnement (voir ``.env.example`` et ``docs/llm_local.md``) :
   (``models/qwen2.5-3b-instruct-q4_k_m.gguf`` par défaut, relatif à la racine du dépôt) ;
 - ``LLM_N_CTX`` : taille du contexte pour ``llamacpp`` (4096 par défaut) ;
 - ``LLM_N_THREADS`` : nombre de threads CPU pour ``llamacpp`` (auto par défaut) ;
+- ``LLM_MLOCK`` : ``1`` pour verrouiller le modèle en RAM (``llamacpp``, désactivé par défaut). Sur un
+  PC de 6 Go, sans verrou, Windows pousse le modèle sur le disque entre deux appels : 1,3 contre
+  3,4 tokens/s mesurés avec Qwen2.5-1.5B ;
 - ``LLM_MODEL`` : identifiant ou dossier local pour ``transformers``
   (``Qwen/Qwen2.5-1.5B-Instruct`` par défaut, lu dans le cache local uniquement) ;
 - ``LLM_TEMPERATURE`` : température d'échantillonnage (0.2 par défaut).
@@ -29,6 +32,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import threading
 from functools import lru_cache
 from pathlib import Path
@@ -91,6 +95,10 @@ def _entier_env(nom: str, defaut: int | None) -> int | None:
     return int(valeur) if valeur else defaut
 
 
+def _mlock() -> bool:
+    return os.getenv("LLM_MLOCK", "").strip().lower() in ("1", "true", "oui", "on")
+
+
 def _temperature() -> float:
     valeur = os.getenv("LLM_TEMPERATURE", "").strip()
     return float(valeur) if valeur else TEMPERATURE_PAR_DEFAUT
@@ -135,7 +143,7 @@ def _charger_llamacpp(chemin: str, n_ctx: int, n_threads: int | None) -> Any:
         raise LLMIndisponible("llama-cpp-python n'est pas installé (voir docs/llm_local.md)") from e
     log.info("chargement de %s (n_ctx=%d)", chemin, n_ctx)
     try:
-        return Llama(model_path=chemin, n_ctx=n_ctx, n_threads=n_threads, verbose=False)
+        return Llama(model_path=chemin, n_ctx=n_ctx, n_threads=n_threads, use_mlock=_mlock(), verbose=False)
     except Exception as e:  # noqa: BLE001 - llama.cpp lève ValueError/RuntimeError selon les cas
         raise LLMIndisponible(f"échec du chargement de {chemin} : {e}") from e
 
@@ -318,6 +326,37 @@ def _extraire_json(texte: str) -> str:
     return texte[debut:fin + 1] if 0 <= debut < fin else texte
 
 
+# « \n » suivi de lettres : retour à la ligne, sauf ces commandes LaTeX courantes.
+_LATEX_EN_N = re.compile(r"(?:abla|eq|eg|ot|ewline|u|i|leq|geq|parallel|subseteq)(?![a-z])")
+_ECHAPPEMENT = re.compile(r"\\\\|\\(.)", re.DOTALL)
+
+
+def reparer_echappements(texte_json: str) -> str:
+    """Doubler les ``\\`` du LaTeX que le modèle n'a pas échappés dans son JSON (#33).
+
+    Sans cela, ``"\\theta"`` est lu comme une tabulation suivie de « heta » (de même ``\\frac``,
+    ``\\beta``, ``\\rho``, ``\\nabla``), et ``"\\alpha"`` rend le JSON invalide. Les échappements
+    corrects (``\\\\``, ``\\"``, ``\\n`` avant un mot…) sont laissés tels quels.
+    """
+
+    def corriger(m: re.Match[str]) -> str:
+        c = m.group(1)
+        if c is None:  # « \\ » déjà échappé
+            return m.group(0)
+        suite = texte_json[m.end():m.end() + 9]
+        if c in "tbfr" and suite[:1].isalpha():
+            return "\\\\" + c
+        if c == "n" and _LATEX_EN_N.match(suite):
+            return "\\\\" + c
+        if c == "u" and not re.match(r"[0-9a-fA-F]{4}", suite):
+            return "\\\\" + c
+        if c not in '"\\/bfnrtu':
+            return "\\\\" + c
+        return m.group(0)
+
+    return _ECHAPPEMENT.sub(corriger, texte_json)
+
+
 def _message_correction(erreur: ValidationError) -> str:
     """Consigne de la 2e tentative ; un JSON invalide signale en pratique une sortie coupée
     par ``max_tokens`` (la grammaire garantit sinon la syntaxe) : on demande alors plus court."""
@@ -365,7 +404,7 @@ def generer_structure(system: str, prompt: str, schema: type[T], *, max_tokens: 
     for tentative in range(2):
         texte = _brut(messages, max_tokens, schema_json)
         try:
-            return schema.model_validate_json(_extraire_json(texte))
+            return schema.model_validate_json(reparer_echappements(_extraire_json(texte)))
         except ValidationError as e:
             derniere_erreur = e
             log.info("sortie invalide (tentative %d) : %s", tentative + 1, e)
@@ -387,4 +426,5 @@ __all__ = [
     "generer_texte",
     "modele",
     "reinitialiser",
+    "reparer_echappements",
 ]

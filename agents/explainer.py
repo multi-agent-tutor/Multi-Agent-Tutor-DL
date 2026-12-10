@@ -67,26 +67,23 @@ Prerequis = Callable[[str], list[str]]
 
 # --------------------------------------------------------------------------- format de sortie
 
-# Bornes de longueur : imposées par la grammaire llama.cpp (schéma JSON seulement), elles
-# évitent qu'une réponse trop bavarde dépasse ``max_tokens`` et soit tronquée.
-MAX_IDEE, MAX_EXPLICATION, MAX_EXEMPLE, MAX_LIEN, MAX_POINT = 220, 1100, 500, 300, 180
-
-
-def _texte(max_len: int, description: str) -> Any:
-    return Field(description=description, json_schema_extra={"maxLength": max_len})
+# Pas de ``maxLength`` dans le schéma : llama.cpp déroule chaque borne en autant de règles de
+# grammaire, et au-delà de quelques centaines de caractères il refuse la grammaire (« exceeds sane
+# defaults », vu en O5 avec le vrai modèle). La longueur est tenue par le prompt et ``max_tokens``.
+MAX_POINTS = 3
 
 
 class Explication(BaseModel):
     """Explication structurée d'une slide, dans l'ordre où l'étudiant la lit."""
 
-    idee_cle: str = _texte(MAX_IDEE, "L'idée principale de la slide en une phrase")
-    explication: str = _texte(MAX_EXPLICATION, "Explication adaptée au niveau de l'étudiant")
-    exemple: str = _texte(MAX_EXEMPLE, "Exemple concret ou application")
-    lien_precedente: str = _texte(MAX_LIEN, "Lien avec la slide précédente, vide s'il n'y en a pas")
+    idee_cle: str = Field(description="L'idée principale de la slide en une phrase")
+    explication: str = Field(description="Explication adaptée au niveau de l'étudiant, 3 à 5 phrases")
+    exemple: str = Field(description="Exemple concret ou application, 1 à 2 phrases")
+    lien_precedente: str = Field(description="Lien avec la slide précédente en une phrase, vide s'il n'y en a pas")
     a_retenir: list[str] = Field(
         min_length=1,
-        description="1 à 3 points à retenir",
-        json_schema_extra={"maxItems": 3, "items": {"type": "string", "maxLength": MAX_POINT}},
+        description="1 à 3 points courts à retenir",
+        json_schema_extra={"maxItems": MAX_POINTS},
     )
 
 
@@ -192,10 +189,19 @@ def prerequis(cours: Course, numero: int, source: Prerequis | None = None) -> li
 # --------------------------------------------------------------------------- contexte de la slide
 
 
-def _corps(slide: Slide, limite: int) -> str:
+def formule_affichable(formule: str) -> str:
+    """Entourer de ``$…$`` une formule LaTeX de la slide pour KaTeX (A5), sauf si elle l'est déjà."""
+    f = formule.strip()
+    if not f or f.startswith("$") or f.startswith("\\(") or f.startswith("\\["):
+        return f
+    return f"${f}$"
+
+
+def _corps(slide: Slide, limite: int, *, affichage: bool = False) -> str:
+    """Texte de la slide ; ``affichage`` délimite les formules pour l'interface (pas pour le prompt)."""
     morceaux = [slide.texte, slide.notes]
     morceaux += [f"Figure : {d}" for d in slide.description_figures]
-    morceaux += [f"Formule : {f}" for f in slide.formules_latex]
+    morceaux += [f"Formule : {formule_affichable(f) if affichage else f}" for f in slide.formules_latex]
     corps = "\n".join(m.strip() for m in morceaux if m and m.strip())
     return corps[:limite]
 
@@ -217,7 +223,11 @@ def construire_prompt(cours: Course, numero: int, langue: Langue, prerequis_slid
     else:
         lignes += ["", "Slide précédente : aucune (première slide), laisse `lien_precedente` vide."]
     if numero < cours.nombre_slides:
-        lignes += ["", _bloc_slide("Slide suivante", cours.slides[numero], MAX_CARACTERES_VOISINE)]
+        # Titre seul (#29) : avec son texte, le modèle reprenait le contenu de la slide suivante
+        # (une formule) et le citait comme s'il venait de la slide expliquée.
+        suivante = cours.slides[numero]
+        lignes += ["", f"Slide suivante — [Slide {suivante.numero}] {suivante.titre.strip() or '(sans titre)'}"
+                       " (titre seul, pour situer la slide ; ne l'explique pas)"]
     if prerequis_slide:
         lignes += ["", "Prérequis déjà vus : " + ", ".join(prerequis_slide) + "."]
     if corrections:
@@ -243,7 +253,7 @@ def explication_sans_llm(cours: Course, numero: int) -> Explication:
     """Repli extractif : la slide reformatée dans les mêmes rubriques, sans rien inventer."""
     slide = cours.slides[numero - 1]
     titre = slide.titre.strip() or f"Slide {numero}"
-    corps = _corps(slide, MAX_EXPLICATION).strip()
+    corps = _corps(slide, MAX_CARACTERES_SLIDE, affichage=True).strip()
     precedente = cours.slides[numero - 2] if numero > 1 else None
     lien = ""
     if precedente is not None and precedente.titre.strip():
@@ -259,14 +269,19 @@ def explication_sans_llm(cours: Course, numero: int) -> Explication:
 
 
 def _nettoyer_explication(brute: Explication, numero: int) -> Explication:
-    points = [nettoyer(p) for p in brute.a_retenir if p and p.strip()][:3]
+    """LaTeX réparé et délimité par $…$ pour KaTeX (#34) : le modèle écrit les formules nues."""
+
+    def propre(texte: str) -> str:
+        return nettoyer(texte, delimiter=True)
+
+    points = [propre(p) for p in brute.a_retenir if p and p.strip()][:3]
     return Explication(
-        idee_cle=nettoyer(brute.idee_cle),
-        explication=nettoyer(brute.explication),
-        exemple=nettoyer(brute.exemple),
+        idee_cle=propre(brute.idee_cle),
+        explication=propre(brute.explication),
+        exemple=propre(brute.exemple),
         # Pas de slide précédente : un lien serait forcément inventé.
-        lien_precedente=nettoyer(brute.lien_precedente) if numero > 1 else "",
-        a_retenir=points or [nettoyer(brute.idee_cle)],
+        lien_precedente=propre(brute.lien_precedente) if numero > 1 else "",
+        a_retenir=points or [propre(brute.idee_cle)],
     )
 
 

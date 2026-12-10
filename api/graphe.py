@@ -34,6 +34,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from agents import llm
@@ -139,6 +140,37 @@ def mode_qa() -> str:
     return "auto"
 
 
+def mode_rag() -> str:
+    """Modèles du RAG (``.env`` : ``API_RAG=complet|leger``, défaut ``complet``).
+
+    ``complet`` : bge-m3 + bge-reranker-v2-m3 et base Qdrant sur disque (B1-B2), environ 4,4 Go.
+    ``leger`` : embeddings par hachage + reranker par mots-clés du tuteur O5, index en mémoire
+    reconstruit au démarrage depuis ``data/processed`` ; pour un PC de 6 Go où le LLM doit tenir.
+    """
+    valeur = os.getenv("API_RAG", "complet").strip().lower()
+    if valeur not in ("complet", "leger"):
+        log.warning("API_RAG=%r inconnu, mode complet (valeurs : complet | leger)", valeur)
+        return "complet"
+    return valeur
+
+
+def _recherche_legere(store_mod: Any, rerank: Any, search: Any) -> tuple[Any, Any]:
+    """Base en mémoire, indexée avec les cours déjà ingérés, et sa recherche (mode ``leger``)."""
+    from agents.tuteur import K_CANDIDATS_LEGER, MotsClesReranker
+
+    index = importlib.import_module("rag.index")
+    store = store_mod.VectorStore(store_mod.HashEmbedder(), collection="slides_hash")
+    dossier = qz.DOSSIER_PROCESSED
+    for fichier in sorted(Path(dossier).glob("*/course.json")):
+        try:
+            index.indexer_cours(store, index.charger_cours(fichier))
+        except Exception as e:  # noqa: BLE001 — un course.json illisible ne bloque pas l'API
+            log.warning("cours %s non indexé : %r", fichier.parent.name, e)
+    recherche = rerank.RechercheReranked(search.RechercheHybride(store), MotsClesReranker(),
+                                         k_candidats=K_CANDIDATS_LEGER)
+    return store, recherche
+
+
 # --------------------------------------------------------------------------- construction
 
 MESSAGE_QA_INDISPONIBLE = "Le Q&A n'est pas disponible : modèles RAG non installés ou cours non indexé."
@@ -232,10 +264,17 @@ def construire_agent_qa() -> tuple[Agent, str]:
         rerank = importlib.import_module("rag.rerank")
         search = importlib.import_module("rag.search")
         store_mod = importlib.import_module("rag.store")
-        store = store_mod.VectorStore(store_mod.BgeM3Embedder(), chemin=os.getenv("QDRANT_PATH", "qdrant_storage"))
+        if mode_rag() == "leger":
+            from agents.tuteur import SEUIL_QA_LEGER, SEUIL_SANS_REFUS_LEGER
+
+            store, recherche = _recherche_legere(store_mod, rerank, search)
+            agent = qa.AgentQA(recherche, seuil=SEUIL_QA_LEGER, seuil_sans_refus=SEUIL_SANS_REFUS_LEGER)
+        else:
+            store = store_mod.VectorStore(store_mod.BgeM3Embedder(), chemin=os.getenv("QDRANT_PATH", "qdrant_storage"))
+            recherche = rerank.RechercheReranked(search.RechercheHybride(store), rerank.BgeReranker())
+            agent = qa.AgentQA(recherche)
         _RAG.store = store
-        recherche = rerank.RechercheReranked(search.RechercheHybride(store), rerank.BgeReranker())
-        _RAG.qa = AgentQAProtege(qa.AgentQA(recherche))
+        _RAG.qa = AgentQAProtege(agent)
         return _RAG.qa, "qa"
     except Exception as e:  # modèles d'embedding ou index absents : on garde l'API utilisable
         log.warning("agents.qa présent mais non construit (%r) : repli Q&A", e)

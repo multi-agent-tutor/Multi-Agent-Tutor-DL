@@ -117,6 +117,14 @@ def test_repli_extractif_si_llm_indisponible():
     assert [s.numero for s in r.sources] == [2]
 
 
+def test_repli_extractif_dans_la_langue_de_reponse():
+    def en_panne(system: str, prompt: str, *, max_tokens: int) -> str:
+        raise llm.LLMIndisponible("modèle absent")
+
+    r = AgentQA(RechercheFixe(HITS), generer=en_panne).repondre("question", COURS, langue="en")
+    assert r.reponse.startswith("Here is the most relevant passage") and "[Slide 2]" in r.reponse
+
+
 def test_question_vide():
     r = AgentQA(RechercheFixe(HITS), generer=_generer_fixe("x")).repondre("   ", COURS)
     assert r.reponse == REPONSE_HORS_COURS
@@ -154,3 +162,21 @@ def test_bout_en_bout_rag_et_llm_fake(monkeypatch: pytest.MonkeyPatch):
     assert [s.numero for s in r.sources] == [2]
     assert agent.repondre("Quel temps fera-t-il demain ?", COURS).reponse == REPONSE_HORS_COURS
     store.fermer()
+
+
+def test_refus_non_propose_quand_la_recherche_est_sure():
+    """O5 : Qwen2.5-1.5B recopiait le refus même avec la bonne slide ; au-delà du seuil il n'est plus proposé."""
+    generer = _generer_fixe("Une clé primaire identifie chaque n-uplet. [Slide 2]")
+    AgentQA(RechercheFixe(HITS), generer=generer, seuil_sans_refus=0.8).repondre("Qu'est-ce qu'une clé ?", COURS)
+    AgentQA(RechercheFixe(HITS[1:]), generer=generer, seuil_sans_refus=0.8).repondre("Qu'est-ce qu'un SGBD ?", COURS)
+    AgentQA(RechercheFixe(HITS), generer=generer).repondre("Qu'est-ce qu'une clé ?", COURS)
+    systemes = [a["system"] for a in generer.appels]  # type: ignore[attr-defined]
+    assert REPONSE_HORS_COURS not in systemes[0]  # meilleur passage à 0,92
+    assert REPONSE_HORS_COURS in systemes[1]  # meilleur passage à 0,55 : le refus reste possible
+    assert REPONSE_HORS_COURS in systemes[2]  # sans seuil (modèles complets) : comportement de B3/O4
+
+
+def test_question_recopiee_retiree():
+    generer = _generer_fixe("Qu'est-ce qu'une clé primaire ?\n\nElle identifie chaque n-uplet. [Slide 2]")
+    r = AgentQA(RechercheFixe(HITS), generer=generer).repondre("Qu'est-ce qu'une clé primaire ?", COURS)
+    assert r.reponse == "Elle identifie chaque n-uplet. [Slide 2]"

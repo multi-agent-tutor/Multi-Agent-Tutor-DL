@@ -1,0 +1,15 @@
+<section id="modeles">
+<p class="sur">Choix des modèles</p>
+<h2>Quatre modèles ouverts, choisis pour le CPU</h2>
+<table>
+<thead><tr><th>Modèle</th><th>Rôle</th><th>Pourquoi lui</th><th>Licence</th></tr></thead>
+<tbody>
+<tr><td><b>Qwen2.5-3B-Instruct</b><br><span class="petit">GGUF 4 bits, llama.cpp</span></td><td>LLM des agents et du Critic</td><td>Français, anglais et arabe ; JSON contraint par grammaire ; 2 Go en mémoire</td><td>Qwen Research</td></tr>
+<tr><td><b>Qwen2.5-VL-3B</b></td><td>Décrit les figures à l'ingestion</td><td>Même famille que le LLM ; lit schémas et formules</td><td>Poids ouverts</td></tr>
+<tr><td><b>bge-m3</b></td><td>Embeddings du RAG</td><td>Multilingue : une question en français retrouve une slide en anglais</td><td>MIT</td></tr>
+<tr><td><b>bge-reranker-v2-m3</b></td><td>Reranker</td><td>Relit les passages candidats et garde les 5 meilleurs</td><td>Apache 2.0</td></tr>
+</tbody>
+</table>
+<p class="note" style="margin-top:32px">Un seul LLM, chargé une fois et partagé par tous les agents ; téléchargés une fois, puis utilisés hors ligne.</p>
+<aside>Critère « choix et usage des modèles ». Pourquoi 3B : le 7B ne tient pas sur nos PC (6 Go de RAM, CPU). Pourquoi pas de fine-tuning : pas de GPU ; on a préféré optimiser les prompts (O4) et ajouter le Critic. Sur ce CPU, bge-m3 et le reranker passent en int8 pour le benchmark (reranker : 0,96 contre 0,99 en float32 sur le passage pertinent).</aside>
+</section>

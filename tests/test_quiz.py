@@ -369,3 +369,18 @@ def test_route_flashcards(sans_llm: None) -> None:
     r = client.get("/flashcards", params={"course_id": COURSE_ID})
     assert r.status_code == 200 and len(r.json()) == 2
     assert client.get("/flashcards", params={"course_id": COURSE_ID, "slide": 99}).status_code == 404
+
+
+def test_rag_non_importable_repli_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#32 : une dépendance du RAG absente (qdrant_client) ne fait plus échouer le quiz."""
+    import importlib
+
+    reel = importlib.import_module
+
+    def import_ko(nom: str, *a: object, **k: object) -> object:
+        if nom == "rag.search":
+            raise ModuleNotFoundError("No module named 'qdrant_client'")
+        return reel(nom, *a, **k)
+
+    monkeypatch.setattr(qz.importlib, "import_module", import_ko)
+    assert qz._recherche_rag() is None

@@ -30,7 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -46,6 +46,16 @@ RACINE = Path(__file__).resolve().parent.parent
 PROMPTS = RACINE / "prompts" / "critic.md"
 
 SEUIL_FIDELITE = float(os.getenv("CRITIC_SEUIL", "0.7"))
+
+
+def critic_rapide() -> bool:
+    """O4 : contrôle lexical d'abord, LLM seulement si une phrase semble non appuyée.
+
+    ``CRITIC_RAPIDE=0`` (``.env``) rétablit le jugement LLM systématique de B4.
+    """
+    return os.getenv("CRITIC_RAPIDE", "1").strip().lower() not in ("0", "false", "non", "off")
+
+
 MAX_ITERATIONS = 2  # borne de ``TutorState.iterations_critic``
 SEUIL_LEXICAL = 0.5
 MIN_MOTS_AFFIRMATION = 3
@@ -79,9 +89,14 @@ class Jugement(BaseModel):
 
 
 class VerdictQCM(BaseModel):
-    bonne_reponse_juste: bool
-    distracteurs_faux: bool
-    motif: str = _texte(200, "Problème en une phrase, vide si tout est correct")
+    """Le Critic résout le QCM à l'aveugle (#33) : la justification d'abord, puis sa lettre.
+
+    Les anciens booléens à double négation (« distracteurs_faux ») donnaient des verdicts
+    contradictoires avec un petit modèle : « la réponse C est correcte » et pourtant rejeté.
+    """
+
+    justification: str = _texte(200, "Ce que dit la slide sur la question, en une phrase")
+    reponse: Literal["A", "B", "C", "D"] = Field(description="La lettre du choix juste d'après la slide")
 
 
 @dataclass
@@ -144,6 +159,20 @@ def texte_sources(sources: list[Source], charger: ChargerCours = qz.charger_cour
             texte = ""
         textes[s.numero] = "\n".join(t for t in (textes.get(s.numero, ""), texte or s.extrait) if t)
     return textes
+
+
+# Le modèle écrit parfois du LaTeX non échappé dans son JSON : « \theta » devient tabulation + « heta ».
+_LATEX_CASSE = str.maketrans({"\t": "\\t", "\b": "\\b", "\f": "\\f", "\r": "\\r"})
+
+
+def reparer_latex(texte: str) -> str:
+    """Réparer le LaTeX abîmé sans ajouter de délimiteurs ``$…$``.
+
+    Les affirmations du Critic ne sont pas affichées : elles repartent dans le prompt de l'agent
+    (``corrections``). Elles ne passent donc pas par ``agents.quiz.nettoyer``, qui délimite les
+    formules pour KaTeX (A5).
+    """
+    return texte.translate(_LATEX_CASSE).strip()
 
 
 _CITATION = re.compile(r"\[Slide (\d+)\]")
@@ -223,7 +252,7 @@ def juger(reponse: str, textes: dict[int, str]) -> Evaluation:
     jugees = [a for a in jugement.affirmations if a.affirmation.strip()][:MAX_AFFIRMATIONS]
     if not jugees:
         return Evaluation(1.0, [], 0)
-    rejetees = [qz.nettoyer(a.affirmation) for a in jugees if not a.appuyee]
+    rejetees = [reparer_latex(a.affirmation) for a in jugees if not a.appuyee]
     return Evaluation(1 - len(rejetees) / len(jugees), rejetees, len(jugees))
 
 
@@ -232,8 +261,14 @@ def evaluer(
     sources: list[Source],
     *,
     charger: ChargerCours = qz.charger_cours,
+    rapide: bool | None = None,
 ) -> Evaluation | None:
-    """Score de fidélité de ``reponse`` à ses ``sources`` ; ``None`` si rien n'est vérifiable."""
+    """Score de fidélité de ``reponse`` à ses ``sources`` ; ``None`` si rien n'est vérifiable.
+
+    ``rapide`` (défaut : ``CRITIC_RAPIDE``) : si chaque phrase retrouve au moins la moitié de ses
+    mots pleins dans les slides citées, la réponse est acceptée sans appel au LLM. Le jugement
+    LLM (jusqu'à 620 tokens générés sur CPU) faisait doubler la latence en B4.
+    """
     if not reponse.strip() or not sources:
         return None
     if _est_refus(reponse):
@@ -241,7 +276,11 @@ def evaluer(
     textes = texte_sources(sources, charger)
     if not any(textes.values()):
         return None
-    evaluation = juger(reponse, textes)
+    lexical = juger_sans_llm(reponse, textes)
+    if (critic_rapide() if rapide is None else rapide) and lexical.nombre_affirmations and lexical.score == 1.0:
+        evaluation = lexical
+    else:
+        evaluation = juger(reponse, textes)
     orphelines = citations_orphelines(reponse, sources)
     if orphelines:
         # Chaque citation orpheline compte comme une affirmation non appuyée de plus.
@@ -340,23 +379,23 @@ def verifier_qcm(qcm: QCM, texte_slide: str = "") -> list[str]:
     if problemes or not texte_slide.strip():
         return problemes
     lettres = "ABCD"
+    # La bonne réponse attendue n'est pas montrée : le Critic répond seul, puis on compare.
     prompt = "\n".join([
         f"Slide :\n{texte_slide[:MAX_CARACTERES_SOURCES]}",
         "",
         f"Question : {qcm.question}",
         *[f"{lettres[i]}. {c}" for i, c in enumerate(qcm.choix)],
-        f"Réponse indiquée comme bonne : {lettres[qcm.bonne_reponse]}",
     ])
     try:
         verdict = llm.generer_structure(prompt_systeme("QCM"), prompt, VerdictQCM, max_tokens=TOKENS_QCM)
     except llm.LLMIndisponible as e:
         log.info("critic quiz : LLM indisponible, contrôle de structure seulement : %s", e)
         return []
-    if not verdict.bonne_reponse_juste:
-        problemes.append(verdict.motif.strip() or "la bonne réponse n'est pas appuyée par la slide")
-    if not verdict.distracteurs_faux:
-        problemes.append(verdict.motif.strip() or "un distracteur est aussi une bonne réponse")
-    return list(dict.fromkeys(problemes))
+    attendue = lettres[qcm.bonne_reponse]
+    if verdict.reponse != attendue:
+        motif = verdict.justification.strip()
+        problemes.append(f"le Critic répond {verdict.reponse} et non {attendue}" + (f" : {motif}" if motif else ""))
+    return problemes
 
 
 def quiz_verifie_agent(state: TutorState, *, charger: ChargerCours = qz.charger_cours) -> dict[str, Any]:

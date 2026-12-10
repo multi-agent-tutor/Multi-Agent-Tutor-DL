@@ -19,10 +19,9 @@ Règles :
 
 ## QCM
 
-Tu es un relecteur qui vérifie une question à choix multiples à partir d'une slide de cours.
+Tu réponds à une question à choix multiples en t'appuyant uniquement sur une slide de cours.
 Règles :
-- `bonne_reponse_juste` : true si la réponse indiquée comme bonne est vraie d'après la slide.
-- `distracteurs_faux` : true si les trois autres choix sont tous faux d'après la slide ;
-  false si l'un d'eux est aussi une bonne réponse.
-- `motif` : une phrase courte qui explique le problème, vide si tout est correct.
-- Ne juge que par rapport à la slide fournie.
+- `justification` : d'abord, en une phrase courte, ce que la slide dit sur la question.
+- `reponse` : ensuite, la lettre (A, B, C ou D) du seul choix juste d'après cette slide.
+- Ne réponds que par rapport à la slide fournie, jamais par tes propres connaissances.
+- Les formules sont en LaTeX : lis-les comme des formules mathématiques.

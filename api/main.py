@@ -353,13 +353,28 @@ async def explain(
     """Explication de la slide par l'Explainer (O2), vérifiée par le Critic (O3).
 
     Chaque explication obtenue est gardée (``api/explications.py``) pour ``/slide/{id}/audio``.
+    Une explication déjà vérifiée par le Critic est resservie aussitôt (O5 : plusieurs minutes sur
+    CPU sinon ; ``tools/prechauffer_explications.py`` les prépare avant une démo).
     """
     state = _etat_explication(slide_id, niveau, langue)
+    en_cache = explications.lire(slide_id, niveau, state.langue_reponse)
+    if en_cache is not None and en_cache.score_fidelite is not None and not en_cache.indisponible:
+        log.info("explain : %s (%s, %s) servi depuis le cache", slide_id, niveau, state.langue_reponse)
+        if _veut_flux(stream, accept):
+            return StreamingResponse(_flux_cache(en_cache), media_type="text/event-stream",
+                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        return JSONResponse(en_cache.model_dump(mode="json"))
 
     def memoriser(reponse: AgentResponse) -> None:
         explications.ecrire(slide_id, niveau, state.langue_reponse, reponse)
 
     return await _repondre(state, "explain", _veut_flux(stream, accept), memoriser)
+
+
+async def _flux_cache(reponse: ReponseTuteur) -> AsyncIterator[str]:
+    """Flux SSE d'une explication en cache : la réponse finale puis ``[DONE]``, sans progression."""
+    yield _sse(reponse.model_dump(mode="json"))
+    yield _sse("[DONE]")
 
 
 def _etat_explication(slide_id: str, niveau: Niveau, langue: Langue | None) -> TutorState:

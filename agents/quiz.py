@@ -145,7 +145,11 @@ def _recherche_rag() -> Recherche | None:
     """La fonction de recherche de ``rag/search.py`` (B2) si le module existe."""
     if importlib.util.find_spec("rag") is None or importlib.util.find_spec("rag.search") is None:
         return None
-    module = importlib.import_module("rag.search")
+    try:
+        module = importlib.import_module("rag.search")
+    except Exception as e:  # noqa: BLE001 - #32 : dépendance du RAG absente (qdrant_client…)
+        log.warning("rag.search non importable, repli sur le bouchon local : %s", e)
+        return None
     fonction = getattr(module, "recherche", None) or getattr(module, "search", None)
     return fonction if callable(fonction) else None
 
