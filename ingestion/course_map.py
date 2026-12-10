@@ -239,11 +239,17 @@ def _resume_extractif(course: Course, carte: dict) -> str:
     principaux = sorted(carte["concepts"].values(), key=lambda c: (-len(c["slides"]), c["introduit_slide"]))
     noms = [c["nom"] for c in principaux[:8]]
     titres = list(dict.fromkeys(s.titre for s in course.slides if s.titre))[:8]
-    if course.langue == "en":
-        return (f"This {course.nombre_slides}-slide course, « {course.titre} », covers: {', '.join(noms)}. "
-                f"Outline: {' ; '.join(titres)}.")
-    return (f"Ce cours de {course.nombre_slides} slides, « {course.titre} », aborde : {', '.join(noms)}. "
-            f"Plan : {' ; '.join(titres)}.")
+    en = course.langue == "en"
+    phrases = [f"This {course.nombre_slides}-slide course, « {course.titre} »" if en
+               else f"Ce cours de {course.nombre_slides} slides, « {course.titre} »"]
+    if noms:
+        phrases[0] += (", covers: " if en else ", aborde : ") + ", ".join(noms) + "."
+    else:
+        phrases[0] += (": no readable text yet (scanned document, to be described by the VLM)." if en
+                       else " : pas encore de texte lisible (document scanné, à décrire par le VLM).")
+    if titres:
+        phrases.append(("Outline: " if en else "Plan : ") + " ; ".join(titres) + ".")
+    return " ".join(phrases)
 
 
 # --------------------------------------------------------------------------- graphe

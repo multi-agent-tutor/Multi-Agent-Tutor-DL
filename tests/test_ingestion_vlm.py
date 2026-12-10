@@ -125,3 +125,17 @@ def test_filtres_sur_sorties_reelles() -> None:
     figures, formules = vlm._nettoyer(analyse)
     assert len(figures) == 1 and figures[0].startswith("A diagram illustrating")
     assert formules == ["M^{-1}=A^{-1}", r"\text{softmax}(QK^T / \sqrt{d_k}) V"]
+
+
+def test_est_scanne() -> None:
+    from ingestion.vlm import est_scanne
+    from schemas import Course
+
+    def cours(slides):
+        return Course(id="c", titre="t", fichier_source="c.pdf", format="pdf", langue="en",
+                      nombre_slides=len(slides), slides=slides)
+
+    vide = [Slide(id=f"c__s{i:03d}", course_id="c", numero=i, ocr=True) for i in (1, 2, 3)]
+    assert est_scanne(cours(vide))
+    texte = [Slide(id=f"c__s{i:03d}", course_id="c", numero=i, texte="Du texte imprimé") for i in (1, 2, 3)]
+    assert not est_scanne(cours(texte))

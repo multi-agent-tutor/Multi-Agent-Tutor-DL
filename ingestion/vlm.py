@@ -381,6 +381,16 @@ def _dessins_source(course: Course) -> dict[int, int]:
     return compte
 
 
+def est_scanne(course: Course, seuil: float = 0.5) -> bool:
+    """Vrai si au moins ``seuil`` des slides sont passées à l'OCR sans texte exploitable.
+
+    C'est le cas d'un PDF scanné manuscrit : H1 écarte l'OCR peu fiable, et seul le VLM (H2) peut
+    décrire ces slides. Utile à l'API pour lancer ``enrich_with_vlm`` même en ingestion rapide.
+    """
+    sans_texte = sum(1 for s in course.slides if s.ocr and not s.texte.strip())
+    return course.nombre_slides > 0 and sans_texte / course.nombre_slides >= seuil
+
+
 def slide_visuelle(slide: Slide, nb_dessins: int = 0) -> bool:
     """Indiquer si la slide mérite un appel au VLM (figure, schéma, formule ou scan)."""
     return bool(

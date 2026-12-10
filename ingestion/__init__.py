@@ -22,6 +22,7 @@ _EXPORTS = {
     "charger_course": "ingestion.parse",
     "sauvegarder_course": "ingestion.parse",
     "enrich_with_vlm": "ingestion.vlm",
+    "est_scanne": "ingestion.vlm",
     "build_course_map": "ingestion.course_map",
     "get_prerequisites": "ingestion.course_map",
     "charger_carte": "ingestion.course_map",
