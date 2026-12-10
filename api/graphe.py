@@ -155,17 +155,32 @@ def mode_rag() -> str:
 
 
 def _recherche_legere(store_mod: Any, rerank: Any, search: Any) -> tuple[Any, Any]:
-    """Base en mémoire, indexée avec les cours déjà ingérés, et sa recherche (mode ``leger``)."""
+    """Base en mémoire, indexée avec les cours déjà ingérés, et sa recherche (mode ``leger``).
+
+    Le cours d'exemple (``qz.EXEMPLE_COURS``) est aussi indexé s'il n'est pas dans
+    ``data/processed`` : ``/ask`` doit pouvoir répondre sur lui comme sur un cours ingéré.
+    """
     from agents.tuteur import K_CANDIDATS_LEGER, MotsClesReranker
 
     index = importlib.import_module("rag.index")
     store = store_mod.VectorStore(store_mod.HashEmbedder(), collection="slides_hash")
     dossier = qz.DOSSIER_PROCESSED
+    indexes: set[str] = set()
     for fichier in sorted(Path(dossier).glob("*/course.json")):
         try:
-            index.indexer_cours(store, index.charger_cours(fichier))
+            cours = index.charger_cours(fichier)
+            index.indexer_cours(store, cours)
+            indexes.add(cours.id)
         except Exception as e:  # noqa: BLE001 — un course.json illisible ne bloque pas l'API
             log.warning("cours %s non indexé : %r", fichier.parent.name, e)
+    exemple = Path(qz.EXEMPLE_COURS)
+    if exemple.is_file():
+        try:
+            cours = index.charger_cours(exemple)
+            if cours.id not in indexes:
+                index.indexer_cours(store, cours)
+        except Exception as e:  # noqa: BLE001 — même tolérance que pour data/processed
+            log.warning("cours d'exemple non indexé : %r", e)
     recherche = rerank.RechercheReranked(search.RechercheHybride(store), MotsClesReranker(),
                                          k_candidats=K_CANDIDATS_LEGER)
     return store, recherche
