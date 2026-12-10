@@ -9,6 +9,7 @@ import type {
   Niveau,
   QCM,
   Ressource,
+  EnrichissementVLM,
   TacheDepot,
 } from "./types";
 import { slideId } from "./types";
@@ -157,6 +158,10 @@ async function reveler(texte: string, surTexte: (t: string) => void, signal?: Ab
 
 export const api = {
   cours: (courseId: string) => json<Course>(`/course/${encodeURIComponent(courseId)}`),
+
+  /** GET /course/{id}/enrichissement : enrichissement VLM d'un cours scanné (figures, formules). */
+  enrichissement: (courseId: string, signal?: AbortSignal) =>
+    json<EnrichissementVLM>(`/course/${encodeURIComponent(courseId)}/enrichissement`, { signal }),
 
   /**
    * POST /upload avec suivi : `surEnvoi(fraction)` pendant l'envoi du fichier (0 à 1), puis

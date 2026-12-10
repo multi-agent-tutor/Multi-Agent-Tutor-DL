@@ -157,6 +157,40 @@ mais internet disponible déclenche son téléchargement (~2,3 Go, une seule foi
 + VLM H2 et H3 par LLM, plusieurs minutes). Temps mesurés sur CPU en mode `rapide` : PDF texte de
 32 slides ≈ 2 s ; PDF scanné de 8 slides (OCR) ≈ 18 s ; indexation : selon bge-m3.
 
+### Enrichissement VLM des cours scannés (`API_VLM`)
+
+Sur un PDF scanné (manuscrit), l'OCR de H1 est écarté et seul le VLM (H2) peut décrire les slides.
+Si `ingestion.vlm.est_scanne(course)` est vrai après l'ingestion rapide, le cours passe **quand même
+`pret` tout de suite** (`message` : « … ; enrichissement des figures en cours »), puis en tâche de fond
+(consigne de Ghayth et Both) :
+
+```python
+course = enrich_with_vlm(course)                       # H2 : figures + formules
+course = build_course_map(course, utiliser_llm=False)  # H3 : concepts mis à jour
+graphe.indexer_cours_depose(course)                    # B2 : réindexation sans doublon
+```
+
+puis `data/processed/<id>/course.json` est réécrit, et les caches du cours vidés (explications de
+`/explain` et `/audio`, justifications de `/resources`). Jamais de nouveau `VectorStore` : la
+réindexation passe par la base Qdrant de l'API (un seul processus).
+
+- **Un seul enrichissement à la fois** (file d'attente), et **pas en même temps que le LLM local** :
+  chaque page attend la fin des tours du graphe / quiz en cours, puis réserve le CPU
+  (`api.graphe.exclusivite_llm`). Une explication demandée pendant l'enrichissement attend au plus
+  une page (~2 min sur CPU) ; `/resources` répond alors avec les justifications simples.
+- **Suivi** : champ `enrichissement` de `GET /upload/{tache}/statut`, et
+  `GET /course/{id}/enrichissement` (pour la page Cours) :
+  `{"etat": "en_cours", "page": 3, "total": 8, "minutes_restantes": 10, "message": ""}`.
+  `etat` : `attente` (file VLM) → `en_cours` (page n / total) → `enrichi` ; `aucun` si rien n'a été
+  lancé pour ce cours depuis le démarrage de l'API.
+- **Erreur VLM** (modèle GGUF absent, aucune page analysée, exception) : `etat: "erreur"` avec le
+  message ; le cours reste `pret`, tel qu'ingéré (non enrichi), et utilisable.
+- Les pages Dépôt et Cours affichent cet état (FR/EN/AR) et rechargent le cours une fois enrichi.
+
+`API_VLM` (`.env`) : `auto` (défaut : seulement pour les cours scannés) ou `off`. Rien n'est lancé en
+mode `API_INGESTION=complet` (H2 déjà fait) ni `texte` (pas d'OCR, donc jamais « scanné »). Modèle et
+backend du VLM : variables `VLM_*` (`ingestion/README.md`).
+
 ## A7 — Lecture audio locale (Piper TTS, `api/tts.py`)
 
 Règle d'équipe : aucune API externe. La synthèse vocale tourne en local avec

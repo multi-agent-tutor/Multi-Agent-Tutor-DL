@@ -60,6 +60,20 @@ function ecrireCache(cle: string, reponse: AgentResponse) {
   }
 }
 
+/** Oublier les explications d'un cours (son contenu a changé : enrichissement VLM des figures). */
+export function oublierCours(courseId: string) {
+  const debut = `${courseId}|`;
+  for (const cle of [...memoire.keys()]) if (cle.startsWith(debut)) memoire.delete(cle);
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const cle = sessionStorage.key(i);
+      if (cle?.startsWith(PREFIXE + debut)) sessionStorage.removeItem(cle);
+    }
+  } catch {
+    /* stockage bloqué : rien à oublier */
+  }
+}
+
 function abandonnerOrphelines() {
   const orphelines = [...enCours.entries()].filter(([, r]) => r.ecouteurs.size === 0);
   for (const [cle, r] of orphelines.slice(0, Math.max(0, orphelines.length - MAX_ORPHELINES))) {

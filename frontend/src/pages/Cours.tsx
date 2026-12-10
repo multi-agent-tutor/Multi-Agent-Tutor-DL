@@ -7,6 +7,7 @@ import { Icone } from "../components/Icones";
 import { LectureAudio } from "../components/LectureAudio";
 import { Mascotte, type EtatMascotte } from "../components/Mascotte";
 import { Citation, Formule, sansCitations, TexteEnLigne, TexteRiche } from "../components/TexteRiche";
+import { EtatEnrichissement } from "../components/Enrichissement";
 import { useLangue, type CleTexte } from "../i18n";
 import { ETAPES_GENERATION, MAX_HISTORIQUE, type AgentResponse, type Course, type Message, type Niveau, type Ressource, type Slide, type Source } from "../types";
 import type { Maitrise } from "../maitrise";
@@ -15,6 +16,8 @@ const NIVEAUX: Niveau[] = ["debutant", "intermediaire", "avance"];
 
 interface Props {
   cours: Course;
+  /** Cours relu après son enrichissement VLM (figures, formules) : l'application le remplace. */
+  surCours?: (c: Course) => void;
   numero: number;
   surNumero: (n: number) => void;
   niveau: Niveau;
@@ -24,7 +27,7 @@ interface Props {
   surTester: (n: number) => void;
 }
 
-export function PageCours({ cours, numero, surNumero, niveau, surNiveau, maitrise, surMaitrise, surTester }: Props) {
+export function PageCours({ cours, surCours, numero, surNumero, niveau, surNiveau, maitrise, surMaitrise, surTester }: Props) {
   const cadre = useRef<HTMLDivElement>(null);
   const total = cours.nombre_slides;
   const slide = cours.slides[numero - 1];
@@ -68,6 +71,7 @@ export function PageCours({ cours, numero, surNumero, niveau, surNiveau, maitris
           <Navigation numero={numero} total={total} aller={aller} maitrise={maitrise} />
         </div>
         <div className="colonne">
+          <EtatEnrichissement courseId={cours.id} surEnrichi={surCours} />
           <Explication
             cours={cours}
             slide={slide}

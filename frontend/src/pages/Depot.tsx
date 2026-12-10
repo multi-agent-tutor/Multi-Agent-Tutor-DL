@@ -1,8 +1,10 @@
 // Page Dépôt (maquette D2 depot.html) : glisser-déposer ou choix d'un PPTX/PDF, POST /upload avec suivi
 // de l'envoi, puis des vraies étapes du serveur (GET /upload/{tache}/statut : lecture H1, carte H3,
-// indexation B2), erreur, annulation, puis ouverture du cours dans la page Cours.
+// indexation B2), erreur, annulation, puis ouverture du cours dans la page Cours. Cours scanné : le
+// cours est prêt tout de suite et l'enrichissement VLM des figures est suivi ensuite (EtatEnrichissement).
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { api, ErreurApi, estAnnulation } from "../api";
+import { EtatEnrichissement } from "../components/Enrichissement";
 import { Icone } from "../components/Icones";
 import { Mascotte, type EtatMascotte } from "../components/Mascotte";
 import { useLangue, type CleTexte } from "../i18n";
@@ -350,6 +352,10 @@ export function PageDepot({ niveau, surNiveau, surCours, surPage }: Props) {
               </svg>
               <span>{t("local")}</span>
             </span>
+            <EtatEnrichissement courseId={etat.cours.id} surEnrichi={(c) => {
+              surCours(c);
+              setEtat((e) => (e.nom === "termine" && e.cours.id === c.id ? { ...e, cours: c } : e));
+            }} />
             {etat.avertissement && (
               <p className="avertissement-depot" role="status">
                 <Icone nom="alerte" />

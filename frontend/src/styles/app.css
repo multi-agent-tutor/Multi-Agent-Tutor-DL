@@ -130,3 +130,14 @@
 @keyframes rond-tourne { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { .rond-attente { animation-duration: 2s; } }
 .erreur-audio { flex-basis: 100%; margin: 0; font-size: .875rem; color: var(--marine-2); font-weight: 600; }
+
+/* Enrichissement VLM d'un cours scanné (components/Enrichissement.tsx), pages Dépôt et Cours */
+.etat-vlm { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0; padding: 10px 14px; border-radius: 10px;
+  background: #EFF6FF; color: #1E3A8A; font-size: 14px; }
+.etat-vlm.enrichi { background: #ECFDF5; color: #065F46; }
+.etat-vlm.erreur { background: #FEF3C7; color: #78350F; }
+.etat-vlm svg { flex: none; width: 18px; height: 18px; margin-top: 1px; stroke: #B45309; stroke-width: 2.2; }
+.pastille-vlm { flex: none; width: 10px; height: 10px; margin-top: 5px; border-radius: 50%; background: currentColor; }
+.etat-vlm.attente .pastille-vlm, .etat-vlm.en_cours .pastille-vlm { animation: pulsation-vlm 1.6s ease-in-out infinite; }
+@keyframes pulsation-vlm { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .pastille-vlm { animation: none !important; } }

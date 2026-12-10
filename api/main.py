@@ -9,6 +9,8 @@
   ``/flashcards/{id}/review`` (SM-2, A6).
 - ``POST /upload`` (202) : fichier contrôlé (415 / 413 / 422), puis ingestion H1 + H3 et indexation
   B2 en tâche de fond (``api/depot.py``), suivies par ``GET /upload/{tache}/statut``.
+  Cours scanné : enrichissement VLM (H2 → H3 → B2) ensuite, suivi par le statut et
+  ``GET /course/{id}/enrichissement`` (``API_VLM=auto|off``).
 - Cours : ceux de l'API, de ``data/processed/`` (ingérés) et le cours d'exemple ; ``GET /courses``
   les liste, ``GET /course/{id}/{chemin}`` sert leurs images (rendu PNG des slides).
 - 504 si le LLM local dépasse ``API_TIMEOUT_LLM`` secondes (400 par défaut).
@@ -46,6 +48,7 @@ from api.models import (
     AskRequest,
     CarteSRS,
     CoursResume,
+    EnrichissementVLM,
     Flashcard,
     NiveauBloom,
     ReponseTuteur,
@@ -205,6 +208,13 @@ def courses() -> list[CoursResume]:
 @app.get("/course/{course_id}", response_model=Course)
 def get_course(course_id: str) -> Course:
     return _cours(course_id)
+
+
+@app.get("/course/{course_id}/enrichissement", response_model=EnrichissementVLM)
+def enrichissement_cours(course_id: Annotated[str, PathParam(pattern=COURSE_ID_PATTERN)]) -> EnrichissementVLM:
+    """Enrichissement VLM d'un cours déposé (scanné) : ``aucun``, ``attente``, ``en_cours``, ``enrichi`` ou ``erreur``."""
+    e = depot.enrichissement(course_id)
+    return EnrichissementVLM() if e is None else EnrichissementVLM.model_validate(e.statut())
 
 
 @app.get("/course/{course_id}/{chemin:path}", response_class=FileResponse)

@@ -84,6 +84,20 @@ def llm_occupe() -> bool:
     return _occupations > 0 or llm._verrou.locked()  # noqa: SLF001 — lecture seule du verrou d'agents/llm.py
 
 
+@contextmanager
+def exclusivite_llm(intervalle: float = 1.0) -> Iterator[None]:
+    """Réserver le CPU pour un autre modèle local (VLM du dépôt, ``api/depot.py``), pas en même temps que le LLM.
+
+    Attend la fin des travaux du LLM en cours (tours du graphe, quiz), puis prend le verrou de
+    génération d'``agents/llm.py`` : un tour lancé pendant ce temps attend la fin du bloc (une page
+    de VLM, ~2 min sur CPU), et ``llm_occupe()`` est vrai (pas de justification de ressources).
+    """
+    while _occupations > 0:
+        time.sleep(intervalle)
+    with llm._verrou:  # noqa: SLF001 — même verrou que les générations d'agents/llm.py
+        yield
+
+
 class DelaiDepasse(TimeoutError):
     """Le LLM local n'a pas répondu dans ``API_TIMEOUT_LLM`` secondes.
 
@@ -442,6 +456,7 @@ __all__ = [
     "critic_actif",
     "delimiter_formules",
     "executer_avec_progression",
+    "exclusivite_llm",
     "executer_tour",
     "graphe",
     "indexer_cours_depose",

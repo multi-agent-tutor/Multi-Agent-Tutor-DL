@@ -74,6 +74,13 @@ def reinitialiser() -> None:
         _en_cours.clear()
 
 
+def invalider_cours(course_id: str) -> None:
+    """Oublier les justifications d'un cours (son contenu a changé, p. ex. après l'enrichissement VLM)."""
+    with _verrou:
+        for cle in [c for c in _justifications if c[0] == course_id]:
+            del _justifications[cle]
+
+
 def _lancer(cle: Cle, choix: list, slide, requete: str, niveau: str, langue: str) -> Future[list[str]] | None:
     """Justification par le LLM en tâche de fond ; ``None`` si une autre slide occupe déjà le LLM."""
     with _verrou:

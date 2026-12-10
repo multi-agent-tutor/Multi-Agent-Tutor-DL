@@ -64,6 +64,28 @@ def ecrire(slide_id: str, niveau: str, langue: str, reponse: AgentResponse, doss
         log.warning("explication non écrite sur disque (%s) : %s", fichier.name, e)
 
 
+def _course_id(slide_id: str) -> str:
+    return slide_id.rpartition("__s")[0]
+
+
+def invalider_cours(course_id: str, dossier: Path | None = None) -> int:
+    """Oublier les explications d'un cours (mémoire et disque), p. ex. après l'enrichissement VLM ; renvoie
+    le nombre de fichiers supprimés."""
+    with _verrou:
+        for cle in [c for c in _memoire if _course_id(c[0]) == course_id]:
+            del _memoire[cle]
+    supprimes = 0
+    for fichier in (dossier or DOSSIER).glob(f"{course_id}__s*.json"):
+        if _course_id(fichier.stem.rsplit("__", 2)[0]) != course_id:
+            continue  # autre cours dont l'id commence pareil
+        try:
+            fichier.unlink()
+            supprimes += 1
+        except OSError as e:
+            log.warning("explication en cache non supprimée (%s) : %s", fichier.name, e)
+    return supprimes
+
+
 def vider() -> None:
     """Vider le cache en mémoire (tests)."""
     with _verrou:
