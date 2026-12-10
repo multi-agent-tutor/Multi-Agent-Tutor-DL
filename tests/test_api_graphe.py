@@ -467,6 +467,21 @@ def test_rag_leger_indexe_les_cours_ingeres(tmp_path, monkeypatch: pytest.Monkey
     assert g._RAG.store.client.count(g._RAG.store.collection).count > 0
 
 
+@pytest.mark.usefixtures("graphe_neuf")
+def test_rag_leger_indexe_le_cours_exemple(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """API_RAG=leger, data/processed vide : le cours d'exemple est indexé, /ask répond sourcé [Slide 2]."""
+    import agents.quiz as qz
+
+    monkeypatch.setattr(qz, "DOSSIER_PROCESSED", tmp_path)  # aucun cours ingéré
+    monkeypatch.setenv("API_RAG", "leger")
+    monkeypatch.setenv("API_QA", "auto")
+    r = client.post("/ask", json=QUESTION)
+    rep = ReponseTuteur.model_validate(r.json())
+    assert r.status_code == 200 and rep.agent == "qa" and not rep.indisponible
+    assert "[Slide 2]" in rep.reponse and "pas dans le cours" not in rep.reponse
+    assert any(s.course_id == COURSE_ID and s.numero == 2 for s in rep.sources)
+
+
 def _exemple_json() -> str:
     from pathlib import Path
 
