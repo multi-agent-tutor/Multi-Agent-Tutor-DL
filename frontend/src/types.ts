@@ -65,7 +65,17 @@ export interface AgentResponse {
   reponse: string;
   sources: Source[];
   score_fidelite: number | null;
+  /**
+   * `/explain` et `/ask` (api/models.py : ReponseTuteur) : message de repli (Q&A non disponible,
+   * LLM absent ou trop lent), pas une réponse sourcée. Affiché comme un avertissement, sans
+   * citation, et jamais mis en cache (T1 #28).
+   */
+  indisponible?: boolean;
 }
+
+/** Étapes de progression envoyées en SSE (`event: progression`, api/graphe.py : MESSAGES_ETAPES). */
+export const ETAPES_GENERATION = ["debut", "generation", "verification", "correction"] as const;
+export type EtapeGeneration = (typeof ETAPES_GENERATION)[number];
 
 export interface QCM {
   question: string;

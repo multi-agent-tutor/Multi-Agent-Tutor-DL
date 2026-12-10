@@ -21,7 +21,8 @@ from agents import llm
 from agents.graph import AGENTS_BOUCHONS
 from api import graphe as tuteur
 from api import main
-from schemas import AgentResponse, Message, TutorState
+from api.models import ReponseTuteur
+from schemas import Message, TutorState
 
 client = TestClient(main.app)
 
@@ -121,7 +122,7 @@ def test_api_critic_modes(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     r = client.get(f"/slide/{SLIDE_ID}/explain", params={"niveau": "debutant", "stream": 1})
     evs = _evenements(r.text)
     etapes = [json.loads(e["data"])["etape"] for e in evs if e["event"] == "progression"]
-    finale = AgentResponse.model_validate_json(evs[-2]["data"])
+    finale = ReponseTuteur.model_validate_json(evs[-2]["data"])
     assert finale.agent == "explainer" and "[Slide 2]" in finale.reponse
     if mode == "on":
         assert etapes == ["debut", "generation", "verification"] and appels == ["critic"]
@@ -133,7 +134,7 @@ def test_api_critic_modes(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
 
 def test_explain_passe_par_explainer_et_critic() -> None:
     r = client.get(f"/slide/{SLIDE_ID}/explain", params={"niveau": "debutant"})
-    rep = AgentResponse.model_validate(r.json())
+    rep = ReponseTuteur.model_validate(r.json())
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/json")
     assert rep.agent == "explainer" and "**Idée clé**" in rep.reponse and "[Slide 2]" in rep.reponse
     assert rep.sources[0].numero == 2 and rep.score_fidelite is not None  # rempli par le Critic
@@ -141,13 +142,13 @@ def test_explain_passe_par_explainer_et_critic() -> None:
 
 def test_ask_question_va_au_qa() -> None:
     r = client.post("/ask", json=QUESTION)
-    rep = AgentResponse.model_validate(r.json())
+    rep = ReponseTuteur.model_validate(r.json())
     assert r.status_code == 200 and rep.agent == "qa" and "[Slide 2]" in rep.reponse
 
 
 def test_ask_router_choisit_explainer() -> None:
     r = client.post("/ask", json={**QUESTION, "question": "Explique la slide 1"})
-    rep = AgentResponse.model_validate(r.json())
+    rep = ReponseTuteur.model_validate(r.json())
     assert rep.agent == "explainer" and "[Slide 1]" in rep.reponse
 
 
@@ -205,7 +206,7 @@ def test_explain_sse(mode: str) -> None:
     assert [p["etape"] for p in progression][:3] == ["debut", "generation", "verification"]
     # Les événements de progression ne modifient pas le texte affiché par le frontend.
     assert all("token" not in p and "reponse" not in p for p in progression)
-    finale = AgentResponse.model_validate_json(evs[-2]["data"])
+    finale = ReponseTuteur.model_validate_json(evs[-2]["data"])
     assert finale.agent == "explainer" and "[Slide 2]" in finale.reponse
     assert evs[-1]["data"] == "[DONE]"
 
@@ -214,7 +215,7 @@ def test_ask_sse() -> None:
     r = client.post("/ask", params={"stream": "1"}, json=QUESTION)
     evs = _evenements(r.text)
     assert r.headers["content-type"].startswith("text/event-stream")
-    assert AgentResponse.model_validate_json(evs[-2]["data"]).agent == "qa" and evs[-1]["data"] == "[DONE]"
+    assert ReponseTuteur.model_validate_json(evs[-2]["data"]).agent == "qa" and evs[-1]["data"] == "[DONE]"
 
 
 def test_sse_correction_critic(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -230,7 +231,7 @@ def test_sse_correction_critic(monkeypatch: pytest.MonkeyPatch) -> None:
     evs = _evenements(client.post("/ask?stream=1", json=QUESTION).text)
     etapes = [json.loads(e["data"])["etape"] for e in evs if e["event"] == "progression"]
     assert etapes == ["debut", "generation", "verification", "correction", "verification"]
-    assert AgentResponse.model_validate_json(evs[-2]["data"]).reponse == "y [Slide 2]"
+    assert ReponseTuteur.model_validate_json(evs[-2]["data"]).reponse == "y [Slide 2]"
 
 
 def test_sse_sans_stream_reste_json() -> None:
@@ -254,7 +255,7 @@ def test_504_timeout_sse(monkeypatch: pytest.MonkeyPatch) -> None:
     evs = _evenements(client.post("/ask?stream=1", json=QUESTION).text)
     erreur = next(json.loads(e["data"]) for e in evs if e["event"] == "erreur")
     assert erreur["statut"] == 504
-    assert "trop de temps" in AgentResponse.model_validate_json(evs[-2]["data"]).reponse
+    assert "trop de temps" in ReponseTuteur.model_validate_json(evs[-2]["data"]).reponse
 
 
 def test_504_sse_pendant_critic_livre_le_brouillon(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -268,7 +269,7 @@ def test_504_sse_pendant_critic_livre_le_brouillon(monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("API_TIMEOUT_LLM", "0.3")
     monkeypatch.setattr(tuteur, "graphe", lambda: CriticLent())
     evs = _evenements(client.post("/ask?stream=1", json=QUESTION).text)
-    finale = AgentResponse.model_validate_json(evs[-2]["data"])
+    finale = ReponseTuteur.model_validate_json(evs[-2]["data"])
     assert any(e["event"] == "erreur" for e in evs)
     assert finale.reponse.startswith("Brouillon [Slide 2]") and "non vérifiée" in finale.reponse
     assert finale.sources[0].numero == 2 and finale.score_fidelite is None
@@ -288,8 +289,9 @@ def test_timeout_par_defaut(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_repli_llm_indisponible(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tuteur, "graphe", lambda: FauxGraphe(erreur=llm.LLMIndisponible("absent")))
-    rep = AgentResponse.model_validate(client.post("/ask", json=QUESTION).json())
+    rep = ReponseTuteur.model_validate(client.post("/ask", json=QUESTION).json())
     assert "indisponible" in rep.reponse and "[Slide 2]" in rep.reponse and rep.sources[0].numero == 2
+    assert rep.indisponible  # T1 #28 : avertissement côté frontend
 
 
 @pytest.mark.parametrize(("methode", "url", "corps"), [
@@ -417,7 +419,30 @@ def test_ask_repli_si_qa_leve_oserror(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tuteur, "construire_agent_qa", lambda: (tuteur.AgentQAProtege(qa_en_panne), "qa"))
     for _ in range(2):
         r = client.post("/ask", json=QUESTION)
-        rep = AgentResponse.model_validate(r.json())
+        rep = ReponseTuteur.model_validate(r.json())
         assert r.status_code == 200 and rep.agent == "qa"
-        assert rep.reponse == tuteur.MESSAGE_QA_INDISPONIBLE and rep.sources[0].numero == 2
+        assert rep.reponse == tuteur.MESSAGE_QA_INDISPONIBLE and rep.sources == [] and rep.indisponible  # T1 #28
     assert appels == [QUESTION["question"]]  # indisponibilité mémorisée après le premier échec
+
+
+# --------------------------------------------------------------------------- T1 #34 / #28
+
+
+@pytest.mark.parametrize(("brut", "attendu"), [
+    (r"On minimise J(\theta) = \frac{1}{2m} \sum_{i=1}^{m} e_i^2 [Slide 1].",
+     r"On minimise $J(\theta) = \frac{1}{2m} \sum_{i=1}^{m} e_i^2$ [Slide 1]."),
+    (r"**À retenir** : la pente \theta_1 [Slides 1, 2].", r"**À retenir** : la pente $\theta_1$ [Slides 1, 2]."),
+    ("Texte sans formule [Slide 3].\n\n**Exemple** : rien.", "Texte sans formule [Slide 3].\n\n**Exemple** : rien."),
+    (r"Déjà $x^2$ délimité.", r"Déjà $x^2$ délimité."),
+])
+def test_delimiter_formules_garde_les_citations(brut: str, attendu: str) -> None:
+    assert tuteur.delimiter_formules(brut) == attendu
+
+
+def test_vers_reponse_marque_le_repli_qa() -> None:
+    normale = tuteur.vers_reponse(TutorState(course_id=COURSE_ID, slide_courante=2, intention="expliquer",
+                                             reponse=r"Le coût \theta_0 [Slide 2].", sources=[]))
+    assert normale.indisponible is False and normale.reponse == r"Le coût $\theta_0$ [Slide 2]."
+    repli = tuteur.vers_reponse(TutorState(course_id=COURSE_ID, slide_courante=2, intention="question",
+                                           reponse=tuteur.MESSAGE_QA_INDISPONIBLE))
+    assert repli.indisponible is True and repli.sources == [] and repli.reponse == tuteur.MESSAGE_QA_INDISPONIBLE

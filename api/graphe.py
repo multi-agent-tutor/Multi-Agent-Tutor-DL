@@ -27,6 +27,7 @@ import importlib
 import importlib.util
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -39,7 +40,7 @@ from agents.critic import critic_agent, quiz_verifie_agent, texte_sources, verif
 from agents.explainer import explainer_agent
 from agents.graph import AGENTS_BOUCHONS, INTENTIONS_CRITIQUEES, NOEUD_PAR_INTENTION, Agent, construire_graphe
 from agents.resources import resources_agent
-from api.models import NiveauBloom
+from api.models import NiveauBloom, ReponseTuteur
 from schemas.models import AgentResponse, Intention, Langue, Message, TutorState
 
 log = logging.getLogger(__name__)
@@ -105,12 +106,16 @@ MESSAGE_QA_INDISPONIBLE = "Le Q&A n'est pas disponible : modèles RAG non instal
 
 
 def repli_qa(state: TutorState) -> dict[str, Any]:
-    """Réponse du bouchon d'O1, avec un message clair à la place du texte provisoire."""
+    """Réponse du bouchon d'O1, avec un message clair à la place du texte provisoire.
+
+    Sans source : ce message ne vient pas du cours (T1 #28) ; ``vers_reponse`` le marque
+    ``indisponible``.
+    """
     sortie = AGENTS_BOUCHONS["question"](state)
     historique = list(sortie.get("historique", []))
     if historique and historique[-1].role == "tuteur":
         historique[-1] = Message(role="tuteur", contenu=MESSAGE_QA_INDISPONIBLE)
-    return {**sortie, "reponse": MESSAGE_QA_INDISPONIBLE, "historique": historique}
+    return {**sortie, "reponse": MESSAGE_QA_INDISPONIBLE, "sources": [], "historique": historique}
 
 
 class AgentQAProtege:
@@ -255,12 +260,29 @@ class Evenement:
     brouillon: AgentResponse | None = None
 
 
-def vers_reponse(etat: TutorState) -> AgentResponse:
-    return AgentResponse(
+# Citations [Slide N] (mêmes formes que frontend/src/components/TexteRiche.tsx), fins de ligne et
+# marques de gras : jamais avalées dans une formule par ``delimiter_latex``.
+_HORS_FORMULE = re.compile(r"(\[(?:Slides?|Diapo(?:sitive)?s?|شريحة)\s*[\d\s,–-]+\]|\n|\*\*)", re.IGNORECASE)
+
+
+def delimiter_formules(texte: str) -> str:
+    r"""Entourer de ``$…$`` le LaTeX nu d'une réponse (``J(\theta) = \frac{1}{2m}…``) pour KaTeX (T1 #34).
+
+    Réutilise ``agents.quiz.delimiter_latex`` morceau par morceau, entre les citations, les fins de
+    ligne et les ``**`` : sinon « … y^{(i)})^2 [Slide 1] » donnerait une formule qui contient la citation.
+    """
+    morceaux = _HORS_FORMULE.split(texte)
+    return "".join(m if i % 2 else qz.delimiter_latex(m) for i, m in enumerate(morceaux))
+
+
+def vers_reponse(etat: TutorState) -> ReponseTuteur:
+    indisponible = etat.reponse.strip() == MESSAGE_QA_INDISPONIBLE
+    return ReponseTuteur(
         agent=AGENT_PAR_INTENTION.get(etat.intention or "question", "qa"),  # type: ignore[arg-type]
-        reponse=etat.reponse,
-        sources=etat.sources,
+        reponse=etat.reponse if indisponible else delimiter_formules(etat.reponse),
+        sources=[] if indisponible else etat.sources,
         score_fidelite=etat.score_fidelite,
+        indisponible=indisponible,
     )
 
 
@@ -391,6 +413,7 @@ __all__ = [
     "agent_qa_disponible",
     "construire_agent_qa",
     "critic_actif",
+    "delimiter_formules",
     "executer_avec_progression",
     "executer_tour",
     "graphe",

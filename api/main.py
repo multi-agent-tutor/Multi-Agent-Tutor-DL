@@ -46,6 +46,7 @@ from api.models import (
     CoursResume,
     Flashcard,
     NiveauBloom,
+    ReponseTuteur,
     Ressource,
     ReviewRequest,
     SaveFlashcardsRequest,
@@ -226,16 +227,21 @@ def _veut_flux(stream: bool, accept: str | None) -> bool:
     return stream or "text/event-stream" in (accept or "").lower()
 
 
-def _repli(state: TutorState, motif: str) -> AgentResponse:
-    """Réponse de secours (LLM indisponible ou trop lent) : le texte de la slide, cité."""
+def _repli(state: TutorState, motif: str) -> ReponseTuteur:
+    """Réponse de secours (LLM indisponible ou trop lent) : le texte de la slide, cité.
+
+    ``indisponible=True`` : le frontend l'affiche comme un avertissement, sans citation, et ne
+    la garde pas en cache (T1 #28 / #26).
+    """
     cours = charger_cours(state.course_id)
     slide = cours.slides[state.slide_courante - 1] if cours else None
     contenu = (slide.texte or slide.titre).strip() if slide else ""
     agent = "explainer" if state.intention == "expliquer" else "qa"
-    return AgentResponse(
+    return ReponseTuteur(
         agent=agent,
         reponse=f"{motif}\n\nContenu de la slide : {contenu} [Slide {state.slide_courante}]",
         sources=[Source(course_id=state.course_id, numero=state.slide_courante, extrait=contenu[:300])],
+        indisponible=True,
     )
 
 
@@ -310,10 +316,10 @@ async def _repondre(state: TutorState, route: str, flux: bool) -> Response:
     return JSONResponse(reponse.model_dump(mode="json"))
 
 
-DESCRIPTION_FLUX = "Réponse SSE (text/event-stream) : progression puis AgentResponse final"
+DESCRIPTION_FLUX = "Réponse SSE (text/event-stream) : progression puis ReponseTuteur final"
 
 
-@app.get("/slide/{slide_id}/explain", response_model=AgentResponse)
+@app.get("/slide/{slide_id}/explain", response_model=ReponseTuteur)
 async def explain(
     slide_id: Annotated[str, PathParam(pattern=SLIDE_ID_PATTERN)],
     niveau: Niveau = "intermediaire",
@@ -334,7 +340,7 @@ async def explain(
     return await _repondre(state, "explain", _veut_flux(stream, accept))
 
 
-@app.post("/ask", response_model=AgentResponse)
+@app.post("/ask", response_model=ReponseTuteur)
 async def ask(
     requete: AskRequest,
     stream: Annotated[bool, Query(description=DESCRIPTION_FLUX)] = False,

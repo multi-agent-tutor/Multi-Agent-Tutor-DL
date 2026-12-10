@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 import agents.explainer as ex
 from api import graphe as tuteur
 from api.main import app
-from api.models import QCM, Ressource
-from schemas import AgentResponse, Course
+from api.models import QCM, ReponseTuteur, Ressource
+from schemas import Course
 
 client = TestClient(app)
 
@@ -45,7 +45,7 @@ def test_get_course() -> None:
 
 def test_explain() -> None:
     r = client.get(f"/slide/{SLIDE_ID}/explain", params={"niveau": "debutant"})
-    assert r.status_code == 200 and AgentResponse.model_validate(r.json()).agent == "explainer"
+    assert r.status_code == 200 and ReponseTuteur.model_validate(r.json()).agent == "explainer"
 
 
 def test_ask() -> None:
@@ -59,7 +59,7 @@ def test_ask() -> None:
             "langue": "fr",
         },
     )
-    rep = AgentResponse.model_validate(r.json())
+    rep = ReponseTuteur.model_validate(r.json())
     assert r.status_code == 200 and "[Slide 2]" in rep.reponse and rep.sources[0].numero == 2
 
 
