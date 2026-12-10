@@ -379,7 +379,9 @@ def _titre_pdf(page: pymupdf.Page) -> str:
                 continue
             taille = max(s["size"] for s in spans)
             tailles.extend(s["size"] for s in spans)
-            texte = re.sub(r"\s+", " ", "".join(s["text"] for s in spans)).strip()
+            # Tous les fragments, espaces compris : certains PDF codent chaque espace dans un fragment à part
+            # (« Optimisation », « », « pour »…) ; ne garder que les fragments non vides collerait les mots.
+            texte = re.sub(r"\s+", " ", "".join(s["text"] for s in ligne["spans"])).strip()
             if ligne["bbox"][1] <= limite and len(texte) >= 2:
                 candidats.append((taille, -ligne["bbox"][1], texte))
     if not candidats:
