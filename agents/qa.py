@@ -6,8 +6,10 @@
    (« L'information n'est pas dans le cours. »), sans appeler le LLM.
 3. Sinon, le LLM local (A0, ``agents/llm.py``) rédige la réponse à partir des seuls
    passages, en citant [Slide N] après chaque affirmation.
-4. Les citations sont vérifiées : un numéro de slide qui n'était pas dans les passages
-   est retiré ; une réponse sans citation reçoit celle du meilleur passage.
+4. Les citations sont vérifiées : une phrase qui cite plusieurs slides (« (Slide 2) [Slide 1] »)
+   n'en garde qu'une, celle dont le passage contient le plus de mots de la phrase ; les numéros
+   écrits hors format (« (Slide 2) ») sont retirés, un numéro de slide qui n'était pas dans les passages est retiré ; une réponse
+   sans citation reçoit celle du meilleur passage.
 5. Si le LLM est indisponible : repli extractif (le passage le plus pertinent, cité).
 
 Brancher l'agent dans le graphe d'Ons (O1) :
@@ -23,7 +25,8 @@ from __future__ import annotations
 import logging
 import os
 import re
-from collections.abc import Callable, Sequence
+import unicodedata
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
 from agents import llm
@@ -45,6 +48,23 @@ LONGUEUR_EXTRAIT = 200  # caractères gardés dans Source.extrait
 MAX_TOKENS = 384
 
 CITATION = re.compile(r"\[\s*Slides?\s*(\d+(?:\s*[,;]\s*\d+)*)\s*\]", re.IGNORECASE)
+# Numéro de slide écrit dans le texte hors du format officiel : « (Slide 2) », « (voir diapositive 3) »,
+# « (page 4) ». Le modèle 3B en ajoute malgré le prompt, parfois en contradiction avec [Slide N].
+MENTION_HORS_FORMAT = re.compile(
+    r"\(\s*(?:cf\.?\s*|voir\s+)?(?:slides?|diapositives?|diapos?|pages?)\s*\d+"
+    r"(?:\s*(?:[,;]|et|-)\s*\d+)*\s*\)",
+    re.IGNORECASE,
+)
+MARQUEUR = re.compile(f"{CITATION.pattern}|{MENTION_HORS_FORMAT.pattern}", re.IGNORECASE)
+# Fin de phrase : ponctuation suivie d'un blanc (ou de la fin), avec les citations qui la suivent
+# (« Phrase. [Slide 2] ») ; ou un saut de ligne. Calculée sur le texte où les marqueurs sont masqués.
+FIN_PHRASE = re.compile(r"[.!?]+(?=[\s\x00]|$)(?:[ \t]*\x00+)*|\n")
+MOTS_VIDES = frozenset(
+    "les des une est sont dans par pour avec sur aux qui que quoi dont ces cet cette ses son sa leur "
+    "leurs nous vous ils elles elle mais donc car pas plus tres tout tous toute toutes etre avoir "
+    "fait peut entre comme ainsi aussi meme the and for are with from that this which "
+    "of to in is on by an be as it or at".split()
+)
 
 LANGUES = {"fr": "français", "en": "anglais", "ar": "arabe", "mixte": "la langue de la question"}
 # Repli sans LLM : l'introduction suit la langue de réponse (O5 : un cours anglais recevait du français).
@@ -63,7 +83,9 @@ Règles :
 - Les lignes « Figure : » et « Formule : » décrivent les schémas, tableaux et formules de la slide : sers-t'en comme du texte.
 - Si un passage répond à la question, même en partie, réponds avec ce qu'il dit, sans rien ajouter.
 - Réponds exactement « {refus} » seulement si aucun passage ne parle du sujet de la question.
-- Après chaque phrase, cite la slide d'où elle vient, au format [Slide N].
+- Après chaque phrase, cite la slide d'où elle vient, au format [Slide N], placé à la fin de la phrase.
+- N est le numéro d'un des passages ci-dessus : n'invente aucun numéro.
+- N'écris jamais de numéro de slide dans le texte de la réponse (pas de « (Slide N) », « slide N », « diapositive N », « page N ») : la seule citation autorisée est [Slide N].
 - Réponds en {langue}, de façon claire et concise (4 phrases au maximum)."""
 
 
@@ -75,7 +97,9 @@ Règles :
 - N'utilise aucune connaissance extérieure aux passages.
 - Les lignes « Figure : » et « Formule : » décrivent les schémas, tableaux et formules de la slide : sers-t'en comme du texte.
 - Réponds avec ce que disent les passages, sans rien ajouter.
-- Après chaque phrase, cite la slide d'où elle vient, au format [Slide N].
+- Après chaque phrase, cite la slide d'où elle vient, au format [Slide N], placé à la fin de la phrase.
+- N est le numéro d'un des passages ci-dessus : n'invente aucun numéro.
+- N'écris jamais de numéro de slide dans le texte de la réponse (pas de « (Slide N) », « slide N », « diapositive N », « page N ») : la seule citation autorisée est [Slide N].
 - Réponds en {langue}, de façon claire et concise (4 phrases au maximum)."""
 
 
@@ -125,8 +149,73 @@ def slides_citees(texte: str) -> list[int]:
     return vus
 
 
-def nettoyer_citations(texte: str, autorisees: set[int]) -> str:
-    """Retirer les citations de slides absentes des passages (citations inventées)."""
+def _mots_significatifs(texte: str) -> set[str]:
+    """Mots sans accents ni mots vides, réduits à 5 lettres (« interconnecté » ≈ « interconnectés »)."""
+    sans_accents = "".join(
+        c for c in unicodedata.normalize("NFKD", texte.lower()) if not unicodedata.combining(c)
+    )
+    return {m[:5] for m in re.findall(r"[a-z0-9]+", sans_accents) if len(m) >= 3 and m not in MOTS_VIDES}
+
+
+def _numeros(marqueur: str) -> list[int]:
+    return [int(n) for n in re.findall(r"\d+", marqueur)]
+
+
+def _choisir_slide(phrase: str, candidats: list[int], contenus: Mapping[int, str]) -> int:
+    """La slide dont le passage partage le plus de mots avec la phrase ; à égalité, la mieux classée
+    (``contenus`` est dans l'ordre du reranker)."""
+    rang = {n: i for i, n in enumerate(contenus)}
+    mots = _mots_significatifs(phrase)
+    return max(candidats, key=lambda n: (len(mots & _mots_significatifs(contenus[n])), -rang[n]))
+
+
+def _verifier_par_le_contenu(texte: str, autorisees: set[int], contenus: Mapping[int, str]) -> str:
+    """Une phrase avec 2 citations candidates ou plus ([Slide N] officiels et « (Slide N) » des sources)
+    n'en garde qu'une, choisie par le contenu, placée à la fin de la phrase."""
+    marqueurs = list(MARQUEUR.finditer(texte))
+    if len(marqueurs) < 2:
+        return texte
+    masque = list(texte)
+    for m in marqueurs:
+        masque[m.start():m.end()] = "\x00" * (m.end() - m.start())
+    bornes, debut = [], 0
+    for f in FIN_PHRASE.finditer("".join(masque)):
+        bornes.append((debut, f.end()))
+        debut = f.end()
+    if debut < len(texte):
+        bornes.append((debut, len(texte)))
+
+    morceaux = []
+    for debut, fin in bornes:
+        phrase = texte[debut:fin]
+        candidats: list[int] = []
+        for m in marqueurs:
+            if debut <= m.start() < fin:
+                candidats += [n for n in _numeros(m.group()) if n in autorisees and n not in candidats]
+        if len(candidats) < 2:  # 0 ou 1 citation valide : phrase inchangée
+            morceaux.append(phrase)
+            continue
+        corps = MARQUEUR.sub("", phrase)
+        blanc_final = corps[len(corps.rstrip()):]
+        corps = corps.rstrip()
+        ponctuation = re.search(r"[.!?]*$", corps).group()
+        corps = corps[: len(corps) - len(ponctuation)].rstrip()
+        n = _choisir_slide(corps, candidats, contenus)
+        morceaux.append(f"{corps} [Slide {n}]{ponctuation}{blanc_final}")
+    return "".join(morceaux)
+
+
+def nettoyer_citations(
+    texte: str, autorisees: set[int], contenus: Mapping[int, str] | None = None
+) -> str:
+    """Retirer les numéros de slide écrits hors format (« (Slide 2) ») et les citations [Slide N]
+    de slides absentes des passages (citations inventées).
+
+    ``contenus`` (numéro → texte du passage, dans l'ordre du reranker) : si fourni, une phrase qui
+    cite plusieurs slides n'en garde qu'une, celle dont le passage contient le plus de ses mots.
+    """
+    if contenus:
+        texte = _verifier_par_le_contenu(texte, autorisees, contenus)
 
     def remplacer(m: re.Match[str]) -> str:
         gardes = [n.strip() for n in re.split(r"[,;]", m.group(1)) if int(n) in autorisees]
@@ -134,6 +223,7 @@ def nettoyer_citations(texte: str, autorisees: set[int]) -> str:
             return ""
         return f"[Slide {gardes[0]}]" if len(gardes) == 1 else f"[Slides {', '.join(gardes)}]"
 
+    texte = MENTION_HORS_FORMAT.sub("", texte)
     texte = CITATION.sub(remplacer, texte)
     texte = re.sub(r"\s+([.,;:!?])", r"\1", texte)  # espace laissé avant la ponctuation
     return re.sub(r"\s{2,}", " ", texte).strip()
@@ -199,7 +289,8 @@ class AgentQA:
         texte = sans_question_recopiee(texte)
 
         par_numero = {h.chunk.numero: h.chunk for h in passages}
-        texte = nettoyer_citations(texte, set(par_numero))
+        contenus = {n: f"{c.titre} {c.contenu}" for n, c in par_numero.items()}  # ordre du reranker
+        texte = nettoyer_citations(texte, set(par_numero), contenus)
         citees = slides_citees(texte)
         if not citees:  # le LLM n'a rien cité : on rattache la réponse au meilleur passage
             citees = [passages[0].chunk.numero]

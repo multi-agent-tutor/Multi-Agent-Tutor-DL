@@ -180,3 +180,90 @@ def test_question_recopiee_retiree():
     generer = _generer_fixe("Qu'est-ce qu'une clé primaire ?\n\nElle identifie chaque n-uplet. [Slide 2]")
     r = AgentQA(RechercheFixe(HITS), generer=generer).repondre("Qu'est-ce qu'une clé primaire ?", COURS)
     assert r.reponse == "Elle identifie chaque n-uplet. [Slide 2]"
+
+
+# --- B3 : numéro de slide écrit dans le texte en plus de [Slide N] (cours reseaux_introduction_ens_lyon_fr)
+
+SLIDE_1 = "Réseau : introduction"
+SLIDE_2 = "Réseau : Ensemble de noeuds Interconnecté"
+HITS_RESEAU = [_hit(2, SLIDE_2, 0.90), _hit(1, SLIDE_1, 0.40)]
+
+
+def _repondre_avec_llm_fake(monkeypatch: pytest.MonkeyPatch, reponse: str, hits: list[SearchHit] | None = None):
+    monkeypatch.setenv("LLM_BACKEND", "fake")
+    monkeypatch.setenv("LLM_FAKE_REPONSE", reponse)
+    llm.reinitialiser()
+    return AgentQA(RechercheFixe(hits or HITS_RESEAU)).repondre("Qu est-ce qu un reseau ?", COURS)
+
+
+def test_cas_du_bug_slide_choisie_par_le_contenu(monkeypatch: pytest.MonkeyPatch):
+    """Le texte disait (Slide 2), la citation [Slide 1] : seule la slide 2 contient la définition."""
+    r = _repondre_avec_llm_fake(monkeypatch, "Réseau: ensemble de noeuds interconnectés (Slide 2) [Slide 1]")
+    assert r.reponse == "Réseau: ensemble de noeuds interconnectés [Slide 2]"
+    assert [s.numero for s in r.sources] == [2]
+
+
+def test_cas_inverse_le_contenu_l_emporte_sur_le_texte_et_le_rang(monkeypatch: pytest.MonkeyPatch):
+    hits = [_hit(1, SLIDE_1, 0.90), _hit(2, SLIDE_2, 0.40)]  # slide 1 mieux classée
+    r = _repondre_avec_llm_fake(monkeypatch, "Réseau: ensemble de noeuds interconnectés (Slide 1) [Slide 2]", hits)
+    assert r.reponse == "Réseau: ensemble de noeuds interconnectés [Slide 2]"
+    assert [s.numero for s in r.sources] == [2]
+
+
+def test_egalite_de_contenu_la_mieux_classee_gagne(monkeypatch: pytest.MonkeyPatch):
+    hits = [_hit(3, "Réseau local (LAN)", 0.80), _hit(2, "Réseau étendu (WAN)", 0.50)]
+    r = _repondre_avec_llm_fake(monkeypatch, "C'est un réseau (Slide 2) [Slide 3].", hits)
+    assert r.reponse == "C'est un réseau [Slide 3]."
+    hits = [_hit(2, "Réseau étendu (WAN)", 0.80), _hit(3, "Réseau local (LAN)", 0.50)]
+    r = _repondre_avec_llm_fake(monkeypatch, "C'est un réseau (Slide 2) [Slide 3].", hits)
+    assert r.reponse == "C'est un réseau [Slide 2]."
+
+
+def test_mention_hors_sources_ignoree(monkeypatch: pytest.MonkeyPatch):
+    r = _repondre_avec_llm_fake(monkeypatch, "Réseau: ensemble de noeuds interconnectés (Slide 9) [Slide 1]")
+    assert r.reponse == "Réseau: ensemble de noeuds interconnectés [Slide 1]"
+    assert [s.numero for s in r.sources] == [1]
+
+
+def test_verification_par_phrase():
+    """Chaque phrase garde sa citation unique ; seule la phrase à 2 candidats est revérifiée."""
+    contenus = {2: SLIDE_2, 1: SLIDE_1}
+    texte = "Le cours commence par une introduction [Slide 1]. Un réseau relie des noeuds (Slide 1) [Slide 2]."
+    assert nettoyer_citations(texte, {1, 2}, contenus) == (
+        "Le cours commence par une introduction [Slide 1]. Un réseau relie des noeuds [Slide 2]."
+    )
+    # citation placée après la phrase (« Phrase. [Slide N] ») : rattachée à cette phrase
+    assert nettoyer_citations("Ensemble de noeuds. [Slide 1] (Slide 2) Suite.", {1, 2}, contenus) == (
+        "Ensemble de noeuds [Slide 2]. Suite."
+    )
+
+
+def test_variantes_hors_format_retirees():
+    texte = "A (slide 2). B (diapositive 1). C (voir page 2) [Slide 2]."
+    assert nettoyer_citations(texte, {1, 2}) == "A. B. C [Slide 2]."
+
+
+def test_citation_absente_des_sources_retiree(monkeypatch: pytest.MonkeyPatch):
+    r = _repondre_avec_llm_fake(monkeypatch, "Un réseau est un ensemble de noeuds [Slide 2]. Autre [Slide 9].")
+    assert "[Slide 9]" not in r.reponse
+    assert [s.numero for s in r.sources] == [2]
+
+
+def test_sans_citation_valide_meilleur_passage_ajoute(monkeypatch: pytest.MonkeyPatch):
+    r = _repondre_avec_llm_fake(monkeypatch, "Un réseau est un ensemble de noeuds (Slide 2).")
+    assert r.reponse == "Un réseau est un ensemble de noeuds. [Slide 2]"
+    assert [s.numero for s in r.sources] == [2]
+
+
+def test_reponse_correcte_inchangee(monkeypatch: pytest.MonkeyPatch):
+    correcte = "Un réseau est un ensemble de noeuds interconnectés [Slide 2]."
+    r = _repondre_avec_llm_fake(monkeypatch, correcte)
+    assert r.reponse == correcte
+    assert [s.numero for s in r.sources] == [2]
+
+
+def test_prompt_interdit_les_numeros_dans_le_texte():
+    from agents.qa import SYSTEME, SYSTEME_SANS_REFUS
+
+    for gabarit in (SYSTEME, SYSTEME_SANS_REFUS):
+        assert "(Slide N)" in gabarit and "seule citation autorisée est [Slide N]" in gabarit
