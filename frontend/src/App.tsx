@@ -165,6 +165,7 @@ export default function App() {
     contenu = (
       <PageCours
         cours={cours}
+        surCours={(c) => setCours((actuel) => (actuel?.id === c.id ? c : actuel))}
         numero={numero}
         surNumero={changerNumero}
         niveau={niveau}

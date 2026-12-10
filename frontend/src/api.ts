@@ -9,6 +9,7 @@ import type {
   Niveau,
   QCM,
   Ressource,
+  EnrichissementVLM,
   TacheDepot,
 } from "./types";
 import { slideId } from "./types";
@@ -158,6 +159,10 @@ async function reveler(texte: string, surTexte: (t: string) => void, signal?: Ab
 export const api = {
   cours: (courseId: string) => json<Course>(`/course/${encodeURIComponent(courseId)}`),
 
+  /** GET /course/{id}/enrichissement : enrichissement VLM d'un cours scanné (figures, formules). */
+  enrichissement: (courseId: string, signal?: AbortSignal) =>
+    json<EnrichissementVLM>(`/course/${encodeURIComponent(courseId)}/enrichissement`, { signal }),
+
   /**
    * POST /upload avec suivi : `surEnvoi(fraction)` pendant l'envoi du fichier (0 à 1), puis
    * `surTraitement()` quand le fichier est reçu. L'API répond 202 avec une tâche : l'ingestion
@@ -248,6 +253,11 @@ export const api = {
 
   async exporterAnki(user: string, courseId: string): Promise<Blob> {
     return (await requete(`/flashcards/export?${qs({ course_id: courseId, user })}`)).blob();
+  },
+
+  /** GET /slide/{id}/audio : explication lue par Piper TTS (WAV, 100 % local, A7). */
+  async audio(courseId: string, numero: number, niveau: Niveau, langue: LangueUI, signal?: AbortSignal): Promise<Blob> {
+    return (await requete(`/slide/${slideId(courseId, numero)}/audio?${qs({ niveau, langue })}`, { signal })).blob();
   },
 
   ressources: (courseId: string, numero: number, niveau: Niveau, langue: LangueUI, signal?: AbortSignal) =>

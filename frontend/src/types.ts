@@ -135,6 +135,21 @@ export interface TacheDepot {
   indexe: boolean;
   avertissement: string | null;
   durees: Record<string, number>;
+  /** Enrichissement VLM en tâche de fond (cours scanné), sinon null. */
+  enrichissement: EnrichissementVLM | null;
+}
+
+/** Enrichissement VLM d'un cours scanné, après qu'il est prêt (`api/depot.py`). */
+export type EtatEnrichissement = "aucun" | "attente" | "en_cours" | "enrichi" | "erreur";
+
+/** GET /course/{id}/enrichissement (et champ `enrichissement` du statut d'un dépôt). */
+export interface EnrichissementVLM {
+  etat: EtatEnrichissement;
+  /** Page en cours d'analyse (1..total), ~2 min par page sur CPU. */
+  page: number;
+  total: number;
+  minutes_restantes: number | null;
+  message: string;
 }
 
 export const slideId = (courseId: string, numero: number) =>

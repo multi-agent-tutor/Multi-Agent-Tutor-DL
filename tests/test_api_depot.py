@@ -23,6 +23,7 @@ from api.main import app
 from schemas.models import Course, Slide
 
 client = TestClient(app)
+_VRAI_INDEXER = tuteur.indexer_cours_depose
 ORIGINE = "http://localhost:5173"
 
 
@@ -345,3 +346,233 @@ def test_indexer_bge_m3_absent_avertit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tuteur, "_RAG", tuteur._Rag(store=StoreSansModele()))
     indexe, avertissement = tuteur.indexer_cours_depose(_cours("cours_x"))
     assert indexe is False and "bge-m3" in (avertissement or "")
+
+
+# --------------------------------------------------------------------------- enrichissement VLM (cours scannés)
+# est_scanne, enrich_with_vlm, build_course_map et indexer_cours_depose sont factices : aucun vrai modèle.
+
+
+@pytest.fixture
+def vlm_factice(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _isoler: Path) -> dict:
+    """Cours scanné, H2 / H3 / B2 factices qui notent l'ordre des appels ; enrichissement mis de côté."""
+    import ingestion.course_map as h3
+    import ingestion.parse as h1
+    import ingestion.vlm as h2
+    from agents import llm
+    from api import explications, ressources
+
+    appels: list[str] = []
+    en_file: list[depot.Tache] = []
+    verrou_llm_pris: list[bool] = []
+    monkeypatch.delenv("API_VLM", raising=False)
+    monkeypatch.setattr(h1, "DOSSIER_PROCESSED", _isoler)  # sauvegarder_course → tmp
+    monkeypatch.setattr(explications, "DOSSIER", tmp_path / "explications")
+    explications.vider()
+    ressources.reinitialiser()
+    monkeypatch.setattr(h2, "est_scanne", lambda c: appels.append("est_scanne") or True)
+    monkeypatch.setattr(depot, "pages_vlm", lambda c: 2)
+
+    def analyser_image(chemin: Path, slide: Slide, langue: str) -> str:
+        verrou_llm_pris.append(llm._verrou.locked())
+        return f"figure {slide.numero}"
+
+    def enrich_with_vlm(course: Course) -> Course:  # comme H2 : une analyse par slide visuelle
+        appels.append("h2")
+        slides = [s.model_copy(update={"description_figures": [h2.analyser_image(Path("x.png"), s, "fr")]})
+                  for s in course.slides[:2]] + course.slides[2:]
+        return course.model_copy(update={"slides": slides})
+
+    def build_course_map(course: Course, *, utiliser_llm: bool | None = None) -> Course:
+        appels.append(f"h3(utiliser_llm={utiliser_llm})")
+        return course.model_copy(update={"resume": "résumé après VLM"})
+
+    def indexer_cours_depose(course: Course) -> tuple[bool, str | None]:
+        appels.append(f"b2:{course.slides[0].description_figures}")
+        return True, None
+
+    monkeypatch.setattr(h2, "analyser_image", analyser_image)
+    monkeypatch.setattr(h2, "enrich_with_vlm", enrich_with_vlm)
+    monkeypatch.setattr(h3, "build_course_map", build_course_map)
+    monkeypatch.setattr(tuteur, "indexer_cours_depose", indexer_cours_depose)
+    monkeypatch.setattr(depot, "demarrer_enrichissement", en_file.append)
+    return {"appels": appels, "en_file": en_file, "verrou_llm": verrou_llm_pris, "processed": _isoler,
+            "h2": h2}
+
+
+def _statut(tache: str) -> dict:
+    return client.get(f"/upload/{tache}/statut").json()
+
+
+def test_cours_scanne_pret_puis_enrichi_dans_l_ordre(vlm_factice: dict) -> None:
+    tache = _deposer("scan.pdf", _pdf()).json()["tache"]
+
+    # Utilisable dès la fin de l'ingestion rapide, enrichissement annoncé.
+    statut = _statut(tache)
+    assert statut["etat"] == "pret" and statut["cours"]["slides"][0]["description_figures"] == []
+    assert "enrichissement des figures en cours" in statut["message"]
+    assert statut["enrichissement"] == {"etat": "attente", "page": 0, "total": 2, "minutes_restantes": 4,
+                                        "message": "en attente du VLM local"}
+    assert client.get("/course/scan/enrichissement").json()["etat"] == "attente"
+    assert client.get("/course/scan").status_code == 200
+
+    depot.enrichir(vlm_factice["en_file"][0])
+
+    assert vlm_factice["appels"] == ["est_scanne", "h2", "h3(utiliser_llm=False)", "b2:['figure 1']"]
+    assert vlm_factice["verrou_llm"] == [True, True]  # jamais en même temps que le LLM local
+    statut = _statut(tache)
+    assert statut["etat"] == "pret" and statut["indexe"] is True
+    assert statut["enrichissement"] == {"etat": "enrichi", "page": 2, "total": 2, "minutes_restantes": None,
+                                        "message": ""}
+    assert statut["cours"]["slides"][1]["description_figures"] == ["figure 2"] and "vlm" in statut["durees"]
+    # course.json réécrit, servi tel quel par /course.
+    sur_disque = json.loads((vlm_factice["processed"] / "scan" / "course.json").read_text(encoding="utf-8"))
+    assert sur_disque["resume"] == "résumé après VLM" and sur_disque["slides"][0]["description_figures"] == ["figure 1"]
+    assert client.get("/course/scan").json()["slides"][0]["description_figures"] == ["figure 1"]
+    assert client.get("/course/scan/enrichissement").json()["etat"] == "enrichi"
+
+
+def test_progression_page_par_page(vlm_factice: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    vues: list[tuple[int, int]] = []
+    h2 = vlm_factice["h2"]
+    original = h2.analyser_image
+
+    def analyser_image(chemin: Path, slide: Slide, langue: str) -> str:
+        e = depot.enrichissement("scan")
+        vues.append((e.statut()["page"], e.statut()["total"]))
+        assert e.etat == "en_cours"
+        return original(chemin, slide, langue)
+
+    monkeypatch.setattr(h2, "analyser_image", analyser_image)
+    _deposer("scan.pdf", _pdf())
+    depot.enrichir(vlm_factice["en_file"][0])
+    assert vues == [(1, 2), (2, 2)]
+
+
+def test_reindexation_dans_la_base_existante_sans_nouveau_vectorstore(
+    vlm_factice: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import rag.index
+    import rag.store
+
+    crees: list[object] = []
+
+    class VectorStoreInterdit:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            crees.append(args)
+            raise AssertionError("aucun nouveau VectorStore pendant l'enrichissement")
+
+    store = _StoreFactice()
+    indexations: list[tuple[object, str]] = []
+    monkeypatch.setattr(rag.store, "VectorStore", VectorStoreInterdit)
+    monkeypatch.setattr(rag.index, "indexer_cours", lambda s, c: indexations.append((s, c.id)) or 3)
+    monkeypatch.setattr(tuteur, "indexer_cours_depose", _VRAI_INDEXER)  # le vrai B2 de l'API
+    monkeypatch.setattr(tuteur, "graphe", lambda: None)
+    monkeypatch.setattr(tuteur, "_RAG", tuteur._Rag(store=store))
+
+    _deposer("scan.pdf", _pdf())
+    depot.enrichir(vlm_factice["en_file"][0])
+    assert crees == [] and indexations == [(store, "scan")]
+    assert depot.enrichissement("scan").etat == "enrichi"
+
+
+def test_erreur_vlm_le_cours_reste_pret(vlm_factice: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    def echec(course: Course) -> Course:
+        vlm_factice["appels"].append("h2")
+        raise RuntimeError("Qwen2.5-VL introuvable")
+
+    monkeypatch.setattr(vlm_factice["h2"], "enrich_with_vlm", echec)
+    tache = _deposer("scan.pdf", _pdf()).json()["tache"]
+    depot.enrichir(vlm_factice["en_file"][0])
+
+    assert vlm_factice["appels"] == ["est_scanne", "h2"]  # ni H3 ni réindexation
+    statut = _statut(tache)
+    assert statut["etat"] == "pret" and statut["cours"]["slides"][0]["description_figures"] == []
+    assert statut["enrichissement"]["etat"] == "erreur"
+    assert "Qwen2.5-VL introuvable" in statut["enrichissement"]["message"]
+    assert "non enrichies" in statut["message"]
+    assert client.get("/course/scan").status_code == 200
+
+
+def test_vlm_en_echec_sur_toutes_les_pages_est_une_erreur(vlm_factice: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``enrich_with_vlm`` avale les échecs par page : aucune page analysée = erreur, pas « enrichi »."""
+    h2 = vlm_factice["h2"]
+
+    def analyser_image(chemin: Path, slide: Slide, langue: str) -> str:
+        raise h2.VLMIndisponible("modèle GGUF introuvable")
+
+    def enrich_avale(course: Course) -> Course:
+        for s in course.slides[:2]:
+            try:
+                h2.analyser_image(Path("x.png"), s, "fr")
+            except h2.VLMIndisponible:
+                pass
+        return course
+
+    monkeypatch.setattr(h2, "analyser_image", analyser_image)
+    monkeypatch.setattr(h2, "enrich_with_vlm", enrich_avale)
+    _deposer("scan.pdf", _pdf())
+    depot.enrichir(vlm_factice["en_file"][0])
+    e = depot.enrichissement("scan")
+    assert e.etat == "erreur" and "GGUF introuvable" in e.message and e.echecs == 2
+    assert "h3(utiliser_llm=False)" not in vlm_factice["appels"]
+
+
+def test_enrichissement_invalide_les_caches_du_cours(vlm_factice: dict) -> None:
+    from api import explications, ressources
+    from schemas.models import AgentResponse
+
+    for slide_id in ("scan__s001", "autre__s001"):
+        explications.ecrire(slide_id, "debutant", "fr", AgentResponse(agent="explainer", reponse="Avant VLM."))
+    ressources._justifications[("scan", 1, "debutant", "fr", ("u",))] = ["avant"]
+    ressources._justifications[("autre", 1, "debutant", "fr", ("u",))] = ["garde"]
+
+    _deposer("scan.pdf", _pdf())
+    depot.enrichir(vlm_factice["en_file"][0])
+
+    explications.vider()  # relire depuis le disque
+    assert explications.lire("scan__s001", "debutant", "fr") is None
+    assert explications.lire("autre__s001", "debutant", "fr") is not None
+    assert list(ressources._justifications) == [("autre", 1, "debutant", "fr", ("u",))]
+
+
+@pytest.mark.parametrize(("variable", "valeur"), [("API_VLM", "off"), ("API_INGESTION", "complet")])
+def test_pas_d_enrichissement_si_desactive(vlm_factice: dict, monkeypatch: pytest.MonkeyPatch,
+                                           variable: str, valeur: str) -> None:
+    monkeypatch.setenv(variable, valeur)
+    statut = _statut(_deposer("scan.pdf", _pdf()).json()["tache"])
+    assert statut["etat"] == "pret" and statut["enrichissement"] is None
+    assert vlm_factice["en_file"] == [] and "est_scanne" not in vlm_factice["appels"]
+
+
+def test_cours_non_scanne_pas_d_enrichissement(vlm_factice: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(vlm_factice["h2"], "est_scanne", lambda c: False)
+    statut = _statut(_deposer("texte.pdf", _pdf()).json()["tache"])
+    assert statut["enrichissement"] is None and vlm_factice["en_file"] == []
+    assert client.get("/course/texte/enrichissement").json()["etat"] == "aucun"
+
+
+def test_un_seul_enrichissement_a_la_fois() -> None:
+    assert depot._FILE_VLM._max_workers == 1
+
+
+def test_exclusivite_llm_attend_la_fin_des_travaux_du_llm() -> None:
+    import threading
+    import time
+
+    from agents import llm
+
+    libere = threading.Event()
+
+    def tour_du_graphe() -> None:
+        with tuteur.occupation_llm():
+            libere.wait(2)
+
+    fil = threading.Thread(target=tour_du_graphe)
+    fil.start()
+    time.sleep(0.05)
+    threading.Timer(0.2, libere.set).start()
+    debut = time.perf_counter()
+    with tuteur.exclusivite_llm(intervalle=0.01):
+        assert time.perf_counter() - debut >= 0.15 and llm._verrou.locked() and tuteur.llm_occupe()
+    fil.join()
+    assert not llm._verrou.locked()

@@ -93,10 +93,9 @@ def test_cors_frontend_vite() -> None:
 
 def test_explication_verifiee_servie_depuis_le_cache(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Sur CPU, une explication vérifiée prend des minutes : la seconde demande sort du cache disque."""
-    import api.main as api_main
+    from api import explications
 
-    monkeypatch.setenv("API_CACHE_EXPLICATIONS", "1")
-    monkeypatch.setattr(api_main, "DOSSIER_CACHE_EXPLICATIONS", tmp_path)
+    monkeypatch.setattr(explications, "DOSSIER", tmp_path)
     appels = []
     executer = tuteur.executer_tour
 
