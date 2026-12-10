@@ -130,6 +130,23 @@ def rapport(b4: Synthese, o4: Synthese, config: dict[str, str]) -> str:
     return "\n".join(lignes) + "\n"
 
 
+def demi_precision(*encodeurs: object) -> None:
+    """Charge bge-m3 et le reranker l'un après l'autre et les passe en bfloat16.
+
+    En float32, les deux encodeurs (2,2 Go chacun) et le LLM (2,1 Go) dépassent la RAM d'un PC de 6 Go :
+    le benchmark du 6 décembre a échoué en « not enough memory ». En bfloat16 ils pèsent environ 1,1 Go
+    chacun ; les deux configurations comparées (B4 et O4) utilisent les mêmes encodeurs.
+    """
+    import gc
+
+    import torch
+
+    for encodeur in encodeurs:
+        modele = encodeur._charger()  # type: ignore[attr-defined]
+        modele.to(torch.bfloat16)
+        gc.collect()
+
+
 def main(arguments: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="O4 : configuration B4 contre configuration O4.")
     parser.add_argument("--cours", type=Path, default=DOSSIER_COURS, help="dossier des course.json")
@@ -139,6 +156,8 @@ def main(arguments: list[str] | None = None) -> None:
     parser.add_argument("--sortie", type=Path, default=SORTIE_MD)
     parser.add_argument("--note", default="", help="précision ajoutée au rapport (ex. ingestion texte seul)")
     parser.add_argument("--factice", action="store_true", help="modèles factices (test sans téléchargement)")
+    parser.add_argument("--fp32", action="store_true",
+                        help="encodeurs en float32 (6,5 Go avec le LLM) au lieu de bfloat16 (environ 4,3 Go)")
     args = parser.parse_args(arguments)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
 
@@ -154,6 +173,8 @@ def main(arguments: list[str] | None = None) -> None:
         from rag.store import BgeM3Embedder
 
         embedder, reranker = BgeM3Embedder(), BgeReranker()
+        if not args.fp32:
+            demi_precision(embedder, reranker)
 
     jeu = charger(DATASET)
     store = VectorStore(embedder, collection="o4_hash" if args.factice else "o4")
