@@ -18,6 +18,9 @@ Variables d'environnement (voir ``.env.example`` et ``docs/llm_local.md``) :
   (``models/qwen2.5-3b-instruct-q4_k_m.gguf`` par défaut, relatif à la racine du dépôt) ;
 - ``LLM_N_CTX`` : taille du contexte pour ``llamacpp`` (4096 par défaut) ;
 - ``LLM_N_THREADS`` : nombre de threads CPU pour ``llamacpp`` (auto par défaut) ;
+- ``LLM_MLOCK`` : ``1`` pour verrouiller le modèle en RAM (``llamacpp``, désactivé par défaut). Sur un
+  PC de 6 Go, sans verrou, Windows pousse le modèle sur le disque entre deux appels : 1,3 contre
+  3,4 tokens/s mesurés avec Qwen2.5-1.5B ;
 - ``LLM_MODEL`` : identifiant ou dossier local pour ``transformers``
   (``Qwen/Qwen2.5-1.5B-Instruct`` par défaut, lu dans le cache local uniquement) ;
 - ``LLM_TEMPERATURE`` : température d'échantillonnage (0.2 par défaut).
@@ -92,6 +95,10 @@ def _entier_env(nom: str, defaut: int | None) -> int | None:
     return int(valeur) if valeur else defaut
 
 
+def _mlock() -> bool:
+    return os.getenv("LLM_MLOCK", "").strip().lower() in ("1", "true", "oui", "on")
+
+
 def _temperature() -> float:
     valeur = os.getenv("LLM_TEMPERATURE", "").strip()
     return float(valeur) if valeur else TEMPERATURE_PAR_DEFAUT
@@ -136,7 +143,7 @@ def _charger_llamacpp(chemin: str, n_ctx: int, n_threads: int | None) -> Any:
         raise LLMIndisponible("llama-cpp-python n'est pas installé (voir docs/llm_local.md)") from e
     log.info("chargement de %s (n_ctx=%d)", chemin, n_ctx)
     try:
-        return Llama(model_path=chemin, n_ctx=n_ctx, n_threads=n_threads, verbose=False)
+        return Llama(model_path=chemin, n_ctx=n_ctx, n_threads=n_threads, use_mlock=_mlock(), verbose=False)
     except Exception as e:  # noqa: BLE001 - llama.cpp lève ValueError/RuntimeError selon les cas
         raise LLMIndisponible(f"échec du chargement de {chemin} : {e}") from e
 

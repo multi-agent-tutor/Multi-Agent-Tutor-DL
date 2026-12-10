@@ -372,6 +372,7 @@ def _faux_modules(monkeypatch: pytest.MonkeyPatch, *, store_ko: bool = False) ->
 
 def test_qa_branche_quand_agents_qa_existe(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("API_QA", "auto")
+    monkeypatch.setenv("API_RAG", "complet")  # un .env local peut choisir leger
     _faux_modules(monkeypatch)
     agent, origine = tuteur.construire_agent_qa()
     assert origine == "qa"
@@ -381,6 +382,7 @@ def test_qa_branche_quand_agents_qa_existe(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_qa_repli_bouchon_si_construction_echoue(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("API_QA", "auto")
+    monkeypatch.setenv("API_RAG", "complet")  # un .env local peut choisir leger
     _faux_modules(monkeypatch, store_ko=True)
     agent, origine = tuteur.construire_agent_qa()
     assert origine == "bouchon"
@@ -446,3 +448,26 @@ def test_vers_reponse_marque_le_repli_qa() -> None:
     repli = tuteur.vers_reponse(TutorState(course_id=COURSE_ID, slide_courante=2, intention="question",
                                            reponse=tuteur.MESSAGE_QA_INDISPONIBLE))
     assert repli.indisponible is True and repli.sources == [] and repli.reponse == tuteur.MESSAGE_QA_INDISPONIBLE
+
+
+def test_rag_leger_indexe_les_cours_ingeres(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """API_RAG=leger : Q&A sans bge-m3 ni reranker (PC de 6 Go), cours de data/processed indexés au démarrage."""
+    import agents.quiz as qz
+    from api import graphe as g
+    from schemas import Course
+
+    exemple = Course.model_validate_json(_exemple_json())
+    (tmp_path / exemple.id).mkdir()
+    (tmp_path / exemple.id / "course.json").write_text(exemple.model_dump_json(), encoding="utf-8")
+    monkeypatch.setattr(qz, "DOSSIER_PROCESSED", tmp_path)
+    monkeypatch.setenv("API_RAG", "leger")
+    monkeypatch.setenv("API_QA", "auto")
+    agent, origine = g.construire_agent_qa()
+    assert origine == "qa" and g._RAG.store is not None
+    assert g._RAG.store.client.count(g._RAG.store.collection).count > 0
+
+
+def _exemple_json() -> str:
+    from pathlib import Path
+
+    return (Path(__file__).resolve().parent.parent / "schemas" / "exemples" / "exemple_cours.json").read_text(encoding="utf-8")

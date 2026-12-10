@@ -18,8 +18,10 @@ Lancement : ``uvicorn api.main:app --reload`` puis http://localhost:8000/docs
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import os
 import time
 from collections.abc import AsyncIterator
 from datetime import date
@@ -263,6 +265,54 @@ def _secours_delai(state: TutorState, erreur: tuteur.DelaiDepasse) -> AgentRespo
     return _repli(state, MOTIF_DELAI.format(s=tuteur.timeout_llm()))
 
 
+# --------------------------------------------------------------------------- cache des explications
+
+DOSSIER_CACHE_EXPLICATIONS = Path(__file__).resolve().parent.parent / "data" / "cache" / "explications"
+
+
+def cache_explications_actif() -> bool:
+    """``API_CACHE_EXPLICATIONS=0`` (``.env``) désactive le cache disque des explications (actif par défaut)."""
+    return os.getenv("API_CACHE_EXPLICATIONS", "1").strip().lower() not in ("0", "false", "non", "off")
+
+
+def fichier_cache_explication(cours: Course, state: TutorState) -> Path | None:
+    """Fichier du cache pour (slide, niveau, langue) ; l'empreinte du texte de la slide invalide
+    l'entrée si le cours est ré-ingéré avec un autre contenu. ``None`` si le cache est désactivé.
+
+    Sur CPU, une explication vérifiée par le Critic prend plusieurs minutes : une fois validée,
+    elle est resservie aussitôt, y compris après un redémarrage de l'API.
+    """
+    if not cache_explications_actif():
+        return None
+    slide = cours.slides[state.slide_courante - 1]
+    empreinte = hashlib.sha1(f"{slide.titre}\n{slide.texte}".encode()).hexdigest()[:12]
+    nom = f"{state.course_id}__s{state.slide_courante:03d}__{state.niveau}__{state.langue_reponse}__{empreinte}.json"
+    return DOSSIER_CACHE_EXPLICATIONS / nom
+
+
+def lire_cache_explication(fichier: Path | None) -> ReponseTuteur | None:
+    if fichier is None or not fichier.is_file():
+        return None
+    try:
+        return ReponseTuteur.model_validate_json(fichier.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        log.warning("cache d'explication illisible (%s) : %r", fichier.name, e)
+        return None
+
+
+def ecrire_cache_explication(fichier: Path | None, reponse: AgentResponse) -> None:
+    """Seules les explications vérifiées par le Critic sont gardées (pas un repli, pas un brouillon)."""
+    if fichier is None or getattr(reponse, "indisponible", False) or reponse.score_fidelite is None:
+        return
+    if not reponse.reponse.strip():
+        return
+    try:
+        fichier.parent.mkdir(parents=True, exist_ok=True)
+        fichier.write_text(ReponseTuteur.model_validate(reponse.model_dump()).model_dump_json(), encoding="utf-8")
+    except OSError as e:
+        log.warning("cache d'explication non écrit (%s) : %r", fichier.name, e)
+
+
 def _sse(donnees: dict | str, evenement: str | None = None) -> str:
     """Un événement SSE ; ``frontend/src/api.ts`` (lireReponseAgent) ne lit que les lignes ``data:``."""
     corps = donnees if isinstance(donnees, str) else json.dumps(donnees, ensure_ascii=False)
@@ -270,7 +320,7 @@ def _sse(donnees: dict | str, evenement: str | None = None) -> str:
     return f"{tete}data: {corps}\n\n"
 
 
-async def _flux(state: TutorState, route: str) -> AsyncIterator[str]:
+async def _flux(state: TutorState, route: str, cache: Path | None = None) -> AsyncIterator[str]:
     """Flux SSE : ``event: progression`` (JSON sans ``token`` ni ``reponse``, ignoré du texte
     affiché), ``: ping`` toutes les 15 s, puis l'``AgentResponse`` final et ``[DONE]``.
     En cas d'erreur : ``event: erreur`` ({statut, detail}) puis une réponse de secours."""
@@ -280,6 +330,7 @@ async def _flux(state: TutorState, route: str) -> AsyncIterator[str]:
             if ev is None:
                 yield ": ping\n\n"
             elif ev.reponse is not None:
+                ecrire_cache_explication(cache, ev.reponse)
                 yield _sse(ev.reponse.model_dump(mode="json"))
             else:
                 yield _sse({"etape": ev.etape, "message": tuteur.MESSAGES_ETAPES.get(ev.etape, ""),
@@ -296,10 +347,10 @@ async def _flux(state: TutorState, route: str) -> AsyncIterator[str]:
     log.info("%s (SSE) terminé en %.2f s", route, time.perf_counter() - debut)
 
 
-async def _repondre(state: TutorState, route: str, flux: bool) -> Response:
+async def _repondre(state: TutorState, route: str, flux: bool, cache: Path | None = None) -> Response:
     if flux:
         return StreamingResponse(
-            _flux(state, route),
+            _flux(state, route, cache),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -313,7 +364,13 @@ async def _repondre(state: TutorState, route: str, flux: bool) -> Response:
         log.warning("%s : LLM indisponible : %s", route, e)
         reponse = _repli(state, MOTIF_INDISPONIBLE)
     log.info("%s : graphe en %.2f s (agent %s)", route, time.perf_counter() - debut, reponse.agent)
+    ecrire_cache_explication(cache, reponse)
     return JSONResponse(reponse.model_dump(mode="json"))
+
+
+async def _flux_cache(reponse: ReponseTuteur) -> AsyncIterator[str]:
+    yield _sse(reponse.model_dump(mode="json"))
+    yield _sse("[DONE]")
 
 
 DESCRIPTION_FLUX = "Réponse SSE (text/event-stream) : progression puis ReponseTuteur final"
@@ -337,7 +394,15 @@ async def explain(
         langue_reponse=langue or cours.langue,
         intention="expliquer",
     )
-    return await _repondre(state, "explain", _veut_flux(stream, accept))
+    cache = fichier_cache_explication(cours, state)
+    en_cache = lire_cache_explication(cache)
+    if en_cache is not None:
+        log.info("explain : %s servi depuis le cache", slide_id)
+        if _veut_flux(stream, accept):
+            return StreamingResponse(_flux_cache(en_cache), media_type="text/event-stream",
+                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        return JSONResponse(en_cache.model_dump(mode="json"))
+    return await _repondre(state, "explain", _veut_flux(stream, accept), cache)
 
 
 @app.post("/ask", response_model=ReponseTuteur)

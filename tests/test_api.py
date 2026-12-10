@@ -89,3 +89,27 @@ def test_cors_frontend_vite() -> None:
     r = client.get("/health", headers={"Origin": origine})
     assert pre.status_code == 200 and pre.headers["access-control-allow-origin"] == origine
     assert "x-quiz-message" in r.headers["access-control-expose-headers"].lower()
+
+
+def test_explication_verifiee_servie_depuis_le_cache(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sur CPU, une explication vérifiée prend des minutes : la seconde demande sort du cache disque."""
+    import api.main as api_main
+
+    monkeypatch.setenv("API_CACHE_EXPLICATIONS", "1")
+    monkeypatch.setattr(api_main, "DOSSIER_CACHE_EXPLICATIONS", tmp_path)
+    appels = []
+    executer = tuteur.executer_tour
+
+    async def compte(state):  # type: ignore[no-untyped-def]
+        appels.append(state.slide_courante)
+        return await executer(state)
+
+    monkeypatch.setattr(tuteur, "executer_tour", compte)
+    premiere = client.get(f"/slide/{SLIDE_ID}/explain", params={"niveau": "debutant"}).json()
+    seconde = client.get(f"/slide/{SLIDE_ID}/explain", params={"niveau": "debutant"}).json()
+    flux = client.get(f"/slide/{SLIDE_ID}/explain", params={"niveau": "debutant", "stream": True})
+    assert premiere["score_fidelite"] is not None and len(list(tmp_path.glob("*.json"))) == 1
+    assert appels == [2] and seconde["reponse"] == premiere["reponse"]
+    assert premiere["reponse"] in json.loads(flux.text.split("data: ")[1].split("\n")[0])["reponse"]
+    client.get(f"/slide/{SLIDE_ID}/explain", params={"niveau": "avance"})
+    assert appels == [2, 2]  # autre niveau : autre entrée
