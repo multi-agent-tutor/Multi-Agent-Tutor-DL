@@ -75,14 +75,19 @@ const qs = (params: Record<string, string | number | null | undefined>) => {
  *   (`{"reponse": ..., "sources": [...]}`), soit du texte brut ajouté tel quel. Les événements
  *   `progression` / `erreur` (ni `token` ni `reponse`) n'entrent pas dans le texte.
  * - Réponse JSON : le texte est révélé progressivement côté client.
+ *
+ * `surTexte` n'est appelé que lorsque le texte change (jamais avec un texte vide) : un événement
+ * `progression` ne fait donc pas disparaître l'indicateur d'attente (T1 #35). `surEtape` reçoit
+ * le champ `etape` de chaque événement `progression` (debut, generation, verification, correction).
  */
 export async function lireReponseAgent(
   res: Response,
   surTexte: (textePartiel: string) => void,
   signal?: AbortSignal,
+  surEtape?: (etape: string) => void,
 ): Promise<AgentResponse> {
   const type = res.headers.get("content-type") ?? "";
-  if (type.includes("text/event-stream") && res.body) return lireSSE(res.body, surTexte, signal);
+  if (type.includes("text/event-stream") && res.body) return lireSSE(res.body, surTexte, signal, surEtape);
   const reponse = (await res.json()) as AgentResponse;
   await reveler(reponse.reponse, surTexte, signal);
   return reponse;
@@ -92,6 +97,7 @@ async function lireSSE(
   corps: ReadableStream<Uint8Array>,
   surTexte: (t: string) => void,
   signal?: AbortSignal,
+  surEtape?: (etape: string) => void,
 ): Promise<AgentResponse> {
   const lecteur = corps.getReader();
   const decodeur = new TextDecoder();
@@ -99,23 +105,25 @@ async function lireSSE(
   let texte = "";
   let finale: AgentResponse | null = null;
   const traiter = (evenement: string) => {
-    const donnees = evenement
-      .split(/\r?\n/)
+    const lignes = evenement.split(/\r?\n/);
+    const nom = lignes.find((l) => l.startsWith("event:"))?.slice(6).trim();
+    const donnees = lignes
       .filter((l) => l.startsWith("data:"))
       .map((l) => l.slice(5).replace(/^ /, ""))
       .join("\n");
     if (!donnees || donnees === "[DONE]") return;
+    const avant = texte;
     try {
       const objet = JSON.parse(donnees);
       if (typeof objet?.token === "string") texte += objet.token;
       else if (typeof objet?.reponse === "string") {
         finale = objet as AgentResponse;
         texte = finale.reponse;
-      }
+      } else if (nom === "progression" && typeof objet?.etape === "string") surEtape?.(objet.etape);
     } catch {
       texte += donnees;
     }
-    surTexte(texte);
+    if (texte && texte !== avant) surTexte(texte);
   };
   for (;;) {
     if (signal?.aborted) throw new DOMException("Annulé", "AbortError");
@@ -207,8 +215,8 @@ export const api = {
     json<TacheDepot>(`/upload/${encodeURIComponent(tache)}/statut`, { signal }),
 
   /** Réponse brute de /slide/{id}/explain, à passer à `lireReponseAgent`. */
-  expliquer: (courseId: string, numero: number, niveau: Niveau, signal?: AbortSignal) =>
-    requete(`/slide/${slideId(courseId, numero)}/explain?${qs({ niveau })}`, {
+  expliquer: (courseId: string, numero: number, niveau: Niveau, langue: LangueUI, signal?: AbortSignal) =>
+    requete(`/slide/${slideId(courseId, numero)}/explain?${qs({ niveau, langue })}`, {
       signal,
       headers: { Accept: "text/event-stream, application/json" },
     }),

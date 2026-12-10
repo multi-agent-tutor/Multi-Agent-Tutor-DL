@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from schemas.models import COURSE_ID_PATTERN, Course, FormatSource, Langue, Message, Niveau, Source
+from schemas.models import COURSE_ID_PATTERN, AgentResponse, Course, FormatSource, Langue, Message, Niveau, Source
 
 
 class _Base(BaseModel):
@@ -33,6 +33,17 @@ class AskRequest(_Base):
         default_factory=list, max_length=MAX_HISTORIQUE,
         description="Tours précédents de la conversation (A3), du plus ancien au plus récent",
     )
+
+
+class ReponseTuteur(AgentResponse):
+    """``AgentResponse`` renvoyée par ``/slide/{id}/explain`` et ``/ask``, avec un indicateur de repli.
+
+    ``indisponible=True`` : ce n'est pas une réponse de l'agent mais un message de repli (Q&A sans
+    modèles RAG ou cours non indexé, LLM local absent ou trop lent). Le frontend l'affiche comme un
+    avertissement, sans citation, et ne le garde pas en cache (T1 #28).
+    """
+
+    indisponible: bool = Field(default=False, description="Message de repli, pas une réponse sourcée")
 
 
 NiveauBloom = Literal["memoriser", "comprendre", "appliquer", "analyser"]
@@ -154,6 +165,7 @@ __all__ = [
     "EtatSM2",
     "Flashcard",
     "NiveauBloom",
+    "ReponseTuteur",
     "Ressource",
     "ReviewRequest",
     "SaveFlashcardsRequest",

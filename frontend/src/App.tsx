@@ -1,6 +1,6 @@
 // Application : Accueil (landing) → Dépôt → Cours → Quiz / Flashcards, routage par le hash de l'URL.
 // #accueil (ou vide, ou une ancre de la landing comme #essai) · #depot · #cours · #quiz · #flashcards
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { api, ErreurApi, utilisateur } from "./api";
 import { Attente, Erreur } from "./components/Attente";
 import { Barre, type Page, type PageOutil } from "./components/Barre";
@@ -8,12 +8,14 @@ import { Icone, SpriteIcones } from "./components/Icones";
 import { Mascotte } from "./components/Mascotte";
 import { useLangue } from "./i18n";
 import { useMaitrise } from "./maitrise";
-import { PageAccueil } from "./pages/accueil/Accueil";
 import { PageCours } from "./pages/Cours";
 import { PageDepot } from "./pages/Depot";
 import { PageQuiz, type ModeQuiz } from "./pages/Quiz";
 import { ajouterRecent } from "./recents";
 import type { Course, Niveau } from "./types";
+
+// Landing chargée à part (T1 #25) : elle n'alourdit pas le bundle des pages Cours / Quiz.
+const PageAccueil = lazy(() => import("./pages/accueil/Accueil").then((m) => ({ default: m.PageAccueil })));
 
 const COURS_PAR_DEFAUT = import.meta.env.VITE_COURS_PAR_DEFAUT || "ml_regression_lineaire_fr";
 
@@ -115,7 +117,9 @@ export default function App() {
     return (
       <>
         <SpriteIcones />
-        <PageAccueil surDemo={ouvrirDemo} />
+        <Suspense fallback={null}>
+          <PageAccueil surDemo={ouvrirDemo} />
+        </Suspense>
       </>
     );
 
