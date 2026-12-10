@@ -73,6 +73,36 @@ d'un vrai cours fonctionne : navigation, clavier, niveaux, citations cliquables,
 
 ---
 
+## Campagne 2 — vérification des corrections (2026-12-10)
+
+Commit testé : `de0b8e6` (develop, après les PR #39 et #41 d'Ali et #40 de Ghayth).
+`API_CRITIC=off`, `API_INGESTION=rapide`, bge-m3 et reranker installés (Q&A réel).
+
+| Issue | Correction | Vérification | Résultat |
+|---|---|---|---|
+| [#37](https://github.com/multi-agent-tutor/Multi-Agent-Tutor-DL/issues/37) | upload réel | page Dépôt : `ml_recherche_lineaire_esprit_fr.pdf` prêt en 28 s puis ouvert ; API : scan prêt et indexé en ≈ 20 s, bon titre ([capture](captures_t1/r02_depot_pret.png)) | ✅ |
+| [#36](https://github.com/multi-agent-tutor/Multi-Agent-Tutor-DL/issues/36) | cours ingérés | `GET /course/dl_self_attention_ntu_en` → 200 | ✅ |
+| [#35](https://github.com/multi-agent-tutor/Multi-Agent-Tutor-DL/issues/35) | indicateur d'attente | « Le modèle local rédige l'explication 2 s », étapes et bouton Annuler visibles ([capture](captures_t1/r03_cours_attente.png)) | ✅ |
+| [#34](https://github.com/multi-agent-tutor/Multi-Agent-Tutor-DL/issues/34) | LaTeX et gras | 8 formules rendues par KaTeX, aucun LaTeX brut ni `**` ([capture](captures_t1/r07_formules_exemple.png)) | ✅ |
+| [#32](https://github.com/multi-agent-tutor/Multi-Agent-Tutor-DL/issues/32) | quiz/flashcards sans 500 | `GET /flashcards` → 200 ; repli testé par les tests d'Ali | ✅ |
+| [#31](https://github.com/multi-agent-tutor/Multi-Agent-Tutor-DL/issues/31) | ressources des cours ingérés | `GET /resources?slide_id=dl_self_attention_ntu_en__s013` → 200 | ✅ |
+| [#30](https://github.com/multi-agent-tutor/Multi-Agent-Tutor-DL/issues/30) | fichiers invalides | PDF vide → 422 « est vide (0 octet) » ; PDF corrompu → 422 « n'est pas un PDF lisible » | ✅ |
+| [#28](https://github.com/multi-agent-tutor/Multi-Agent-Tutor-DL/issues/28) | repli Q&A sans source | code (`indisponible=True`, `sources=[]`) et tests d'Ali ; non reproductible dans l'interface, le Q&A réel répond maintenant ([capture](captures_t1/r05_chat.png)) | ✅ (code) |
+| [#26](https://github.com/multi-agent-tutor/Multi-Agent-Tutor-DL/issues/26) | cache des explications | rechargement : explication affichée en 1 s, **0** nouvel appel `/explain` | ✅ |
+| [#25](https://github.com/multi-agent-tutor/Multi-Agent-Tutor-DL/issues/25) | taille du bundle | `npm run build` sans avertissement : 296 Ko (+ KaTeX 259 Ko à part) au lieu de 529 Ko | ✅ |
+
+**Nouveaux constats**
+
+- Titres de slides PDF collés (« OptimisationpourleML », « Conditiond'Armijo ») : bug de H1 (les espaces
+  codés dans des fragments séparés étaient ignorés). **Corrigé** dans la PR [H1] qui accompagne ce rapport.
+- Q&A réel : la question « Qu'est-ce que la règle d'Armijo ? » reçoit une réponse correcte citée `[Slide 7]`, en 31 s.
+- Mineur : dans l'explication avancée, le lien avec la slide précédente apparaît deux fois (« Lien avec la
+  slide 1 » dans le texte, puis la section « Lien avec la slide précédente »).
+- Toujours ouvertes (non corrigées à ce jour) : #33 (quiz vide, Critic), #29 (citation), #27 (ressources lentes :
+  encore 20 s).
+
+---
+
 ## Issues GitHub
 
 Publiées le 2026-11-27 : [#25 à #37](https://github.com/multi-agent-tutor/Multi-Agent-Tutor-DL/issues?q=is%3Aissue+%5BT1%5D). Texte ci-dessous.

@@ -209,3 +209,20 @@ def test_tesseract_en_echec_repli_rapidocr(monkeypatch) -> None:
     monkeypatch.setattr(parse, "_ocr_rapidocr", lambda pix: ("texte RapidOCR", 0.95))
     page = pymupdf.open().new_page(width=100, height=100)
     assert parse.ocr_page_detail(page, "fr") == ("texte RapidOCR", 0.95)
+
+
+def test_titre_pdf_espaces_en_fragments_separes() -> None:
+    """Certains PDF codent chaque espace dans un fragment à part : le titre ne doit pas coller les mots."""
+
+    class PageFactice:
+        rect = pymupdf.Rect(0, 0, 720, 405)
+
+        def get_text(self, _mode):
+            mots = ["Optimisation", " ", "pour", " ", "le", " ", "ML"]
+            titre = {"bbox": (98, 21, 300, 39), "spans": [{"text": m, "size": 24} for m in mots]}
+            # Une vraie slide a plus de texte courant que de titre (la taille médiane est celle du corps).
+            corps = [{"bbox": (40, 200 + 20 * i, 600, 215 + 20 * i),
+                      "spans": [{"text": f"Ligne de texte courant {i}", "size": 12}]} for i in range(8)]
+            return {"blocks": [{"lines": [titre]}, {"lines": corps}]}
+
+    assert parse._titre_pdf(PageFactice()) == "Optimisation pour le ML"
