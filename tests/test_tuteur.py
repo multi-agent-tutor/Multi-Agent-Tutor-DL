@@ -125,3 +125,20 @@ def test_titre_pdf_garde_les_espaces_entre_les_mots() -> None:
         ]},
     )
     assert _titre_pdf(page) == "Descente de gradient"  # type: ignore[arg-type]
+
+
+def test_reranker_leger_racines_et_rarete() -> None:
+    """O5 : « décroît » retrouve « décroissant », et un mot présent partout (« pas ») ne départage pas.
+
+    Avant, « Pourquoi utilise-t-on un pas qui décroît ? » donnait 0,5 à toutes les slides contenant
+    « pas » et le Q&A refusait alors que la slide « Choix du pas » y répond.
+    """
+    textes = [
+        "Principe général : on fait un pas dans la direction opposée au gradient.",
+        "Un pas trop grand fait osciller la méthode, pas assez de données.",
+        "Choix du pas : pas constant ou pas décroissant pour converger vers le minimiseur.",
+    ]
+    r = MotsClesReranker()
+    scores = r.scorer("Pourquoi utilise-t-on un pas qui décroît ?", textes)
+    assert scores.index(max(scores)) == 2 and scores[2] == 1.0
+    assert max(r.scorer("Quelle est la capitale de l'Australie ?", textes)) == 0.0

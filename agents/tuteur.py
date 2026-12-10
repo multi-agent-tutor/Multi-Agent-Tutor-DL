@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import math
 import os
 import threading
 from collections.abc import Callable
@@ -53,7 +54,7 @@ DOSSIER_PROCESSED = RACINE / "data" / "processed"
 DOSSIER_QDRANT = RACINE / "qdrant_storage"
 
 Modeles = Literal["complet", "leger"]
-SEUIL_QA_LEGER = float(os.getenv("QA_SEUIL_LEGER", "0.5"))
+SEUIL_QA_LEGER = float(os.getenv("QA_SEUIL_LEGER", "0.4"))
 NOEUD_AGENT: dict[Intention, Any] = {
     "expliquer": "explainer",
     "question": "qa",
@@ -86,7 +87,23 @@ def construire_recherche(modeles: Modeles, chemin_qdrant: Path | None = None) ->
     from rag.store import HashEmbedder
 
     store = VectorStore(HashEmbedder(), collection="slides_hash")  # en mémoire
-    return RechercheReranked(RechercheHybride(store), MotsClesReranker())
+    return RechercheReranked(RechercheHybride(store), MotsClesReranker(), k_candidats=K_CANDIDATS_LEGER)
+
+
+# Mots comparés sur leurs 5 premières lettres, comme le contrôle lexical du Critic : « décroît »
+# retrouve « décroissant », « converge » retrouve « convergence ».
+LONGUEUR_RACINE = 5
+# Sans modèle, noter toutes les slides d'un cours coûte moins d'une milliseconde : le reranker
+# léger reçoit tout le cours au lieu des 20 premiers candidats du hachage.
+K_CANDIDATS_LEGER = 200
+
+
+# Mots d'une question qui ne disent rien du sujet (racines de 5 lettres, sans accents).
+MOTS_DE_QUESTION = {
+    "pourq", "comme", "quoi", "quel", "quell", "utili", "expli", "signi", "defin", "donne", "veut",
+    "dire", "faut", "peut", "exemp", "why", "how", "what", "which", "does", "mean", "use", "used",
+    "expla", "defin", "give",
+}
 
 
 class MotsClesReranker:
@@ -100,10 +117,16 @@ class MotsClesReranker:
     def scorer(self, requete: str, textes: list[str]) -> list[float]:
         from agents.resources import mots_cles
 
-        cles = mots_cles(requete)
-        if not cles:
+        cles = {m[:LONGUEUR_RACINE] for m in mots_cles(requete)} - MOTS_DE_QUESTION
+        if not cles or not textes:
             return [0.0 for _ in textes]
-        return [len(cles & mots_cles(t)) / len(cles) for t in textes]
+        racines = [{m[:LONGUEUR_RACINE] for m in mots_cles(t)} for t in textes]
+        # Poids d'un mot : sa rareté parmi les slides notées (IDF lissé) ; un mot présent partout
+        # (« pas », « gradient » dans un cours de gradient) pèse peu, un mot rare départage.
+        n = len(textes)
+        poids = {c: math.log((n + 1) / (1 + sum(c in r for r in racines))) + 1 for c in cles}
+        total = sum(poids.values())
+        return [sum(poids[c] for c in cles & r) / total for r in racines]
 
 
 class Tuteur:
