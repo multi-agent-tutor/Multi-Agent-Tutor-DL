@@ -9,6 +9,7 @@ import type {
   Niveau,
   QCM,
   Ressource,
+  TacheDepot,
 } from "./types";
 import { slideId } from "./types";
 
@@ -74,14 +75,19 @@ const qs = (params: Record<string, string | number | null | undefined>) => {
  *   (`{"reponse": ..., "sources": [...]}`), soit du texte brut ajouté tel quel. Les événements
  *   `progression` / `erreur` (ni `token` ni `reponse`) n'entrent pas dans le texte.
  * - Réponse JSON : le texte est révélé progressivement côté client.
+ *
+ * `surTexte` n'est appelé que lorsque le texte change (jamais avec un texte vide) : un événement
+ * `progression` ne fait donc pas disparaître l'indicateur d'attente (T1 #35). `surEtape` reçoit
+ * le champ `etape` de chaque événement `progression` (debut, generation, verification, correction).
  */
 export async function lireReponseAgent(
   res: Response,
   surTexte: (textePartiel: string) => void,
   signal?: AbortSignal,
+  surEtape?: (etape: string) => void,
 ): Promise<AgentResponse> {
   const type = res.headers.get("content-type") ?? "";
-  if (type.includes("text/event-stream") && res.body) return lireSSE(res.body, surTexte, signal);
+  if (type.includes("text/event-stream") && res.body) return lireSSE(res.body, surTexte, signal, surEtape);
   const reponse = (await res.json()) as AgentResponse;
   await reveler(reponse.reponse, surTexte, signal);
   return reponse;
@@ -91,6 +97,7 @@ async function lireSSE(
   corps: ReadableStream<Uint8Array>,
   surTexte: (t: string) => void,
   signal?: AbortSignal,
+  surEtape?: (etape: string) => void,
 ): Promise<AgentResponse> {
   const lecteur = corps.getReader();
   const decodeur = new TextDecoder();
@@ -98,23 +105,25 @@ async function lireSSE(
   let texte = "";
   let finale: AgentResponse | null = null;
   const traiter = (evenement: string) => {
-    const donnees = evenement
-      .split(/\r?\n/)
+    const lignes = evenement.split(/\r?\n/);
+    const nom = lignes.find((l) => l.startsWith("event:"))?.slice(6).trim();
+    const donnees = lignes
       .filter((l) => l.startsWith("data:"))
       .map((l) => l.slice(5).replace(/^ /, ""))
       .join("\n");
     if (!donnees || donnees === "[DONE]") return;
+    const avant = texte;
     try {
       const objet = JSON.parse(donnees);
       if (typeof objet?.token === "string") texte += objet.token;
       else if (typeof objet?.reponse === "string") {
         finale = objet as AgentResponse;
         texte = finale.reponse;
-      }
+      } else if (nom === "progression" && typeof objet?.etape === "string") surEtape?.(objet.etape);
     } catch {
       texte += donnees;
     }
-    surTexte(texte);
+    if (texte && texte !== avant) surTexte(texte);
   };
   for (;;) {
     if (signal?.aborted) throw new DOMException("Annulé", "AbortError");
@@ -151,8 +160,9 @@ export const api = {
 
   /**
    * POST /upload avec suivi : `surEnvoi(fraction)` pendant l'envoi du fichier (0 à 1), puis
-   * `surTraitement()` quand le fichier est reçu et que l'API l'analyse (aucune progression côté
-   * serveur : la réponse arrive d'un bloc). XMLHttpRequest, car fetch ne donne pas la progression d'envoi.
+   * `surTraitement()` quand le fichier est reçu. L'API répond 202 avec une tâche : l'ingestion
+   * et l'indexation continuent côté serveur, à suivre avec `statutDepot`.
+   * XMLHttpRequest, car fetch ne donne pas la progression d'envoi.
    */
   televerser(
     fichier: File,
@@ -162,11 +172,11 @@ export const api = {
       surTraitement?: () => void;
       signal?: AbortSignal;
     } = {},
-  ): Promise<Course> {
+  ): Promise<TacheDepot> {
     return new Promise((resoudre, rejeter) => {
       const donnees = new FormData();
       donnees.append("fichier", fichier);
-      if (langue) donnees.append("langue", langue); // ignoré par l'API tant que l'ingestion n'est pas branchée
+      if (langue) donnees.append("langue", langue);
       const xhr = new XMLHttpRequest();
       xhr.open("POST", `${API_URL}/upload`);
       xhr.responseType = "text";
@@ -182,7 +192,7 @@ export const api = {
         } catch {
           /* corps non JSON */
         }
-        if (xhr.status >= 200 && xhr.status < 300 && corps) return resoudre(corps as Course);
+        if (xhr.status >= 200 && xhr.status < 300 && corps) return resoudre(corps as TacheDepot);
         const detail = (corps as { detail?: unknown } | null)?.detail;
         const message =
           typeof detail === "string"
@@ -200,9 +210,13 @@ export const api = {
     });
   },
 
+  /** GET /upload/{tache}/statut : étape réelle du dépôt (lecture, carte, indexation, prêt, erreur). */
+  statutDepot: (tache: string, signal?: AbortSignal) =>
+    json<TacheDepot>(`/upload/${encodeURIComponent(tache)}/statut`, { signal }),
+
   /** Réponse brute de /slide/{id}/explain, à passer à `lireReponseAgent`. */
-  expliquer: (courseId: string, numero: number, niveau: Niveau, signal?: AbortSignal) =>
-    requete(`/slide/${slideId(courseId, numero)}/explain?${qs({ niveau })}`, {
+  expliquer: (courseId: string, numero: number, niveau: Niveau, langue: LangueUI, signal?: AbortSignal) =>
+    requete(`/slide/${slideId(courseId, numero)}/explain?${qs({ niveau, langue })}`, {
       signal,
       headers: { Accept: "text/event-stream, application/json" },
     }),
@@ -242,8 +256,8 @@ export const api = {
 
 /**
  * URL du rendu PNG d'une slide (`Slide.image_rendu`, chemin relatif à data/processed/<course_id>/,
- * produit par l'ingestion H1). Route attendue côté API : GET /course/{course_id}/{chemin}.
- * Tant que l'API ne la sert pas, l'image échoue et la page Cours garde l'affichage texte.
+ * produit par l'ingestion H1), servi par GET /course/{course_id}/{chemin}. Sans rendu (cours
+ * d'exemple, ingestion « texte »), l'image échoue et la page Cours garde l'affichage texte.
  */
 export function urlImageSlide(courseId: string, imageRendu: string): string {
   const chemin = imageRendu.replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/");

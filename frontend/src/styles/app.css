@@ -29,6 +29,25 @@
 .attente-points i:nth-child(3) { animation-delay: 300ms; }
 .attente-annuler { margin-inline-start: auto; min-height: 32px; }
 .tour .bulle .attente { padding: 0; background: transparent; }
+/* Étapes SSE de la génération (T1 #35) : faites cochées, courante en gras. */
+.etapes-generation { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 2px; font-size: 13.5px; color: var(--gris); }
+.etapes-generation li { display: flex; align-items: center; gap: 6px; }
+.etapes-generation li::before { content: "✓"; width: 1em; text-align: center; color: var(--vert); font-weight: 700; }
+.etapes-generation li[data-etat="courante"] { color: var(--marine-2); font-weight: 600; }
+.etapes-generation li[data-etat="courante"]::before { content: "•"; color: var(--bleu); }
+
+/* Message de repli de l'API (LLM ou Q&A indisponible) : avertissement, pas une réponse (T1 #28). */
+.avertissement {
+  display: grid; gap: 8px; justify-items: start;
+  padding: 12px 16px; border-radius: var(--rayon-sm);
+  background: var(--surface); border: 2px dashed var(--filet-fort); color: var(--marine-2);
+}
+.avertissement h3 { margin: 0; font-size: 15px; }
+.avertissement p { margin: 0; }
+.titre-avertissement { display: block; margin-bottom: 4px; }
+
+/* Formule en attendant KaTeX (chargé à la demande, T1 #25). */
+.formule-brute { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; direction: ltr; unicode-bidi: isolate; }
 
 /* ---------- Erreurs ---------- */
 .erreur {

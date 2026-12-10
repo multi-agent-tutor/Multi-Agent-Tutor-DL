@@ -2,6 +2,7 @@
 // Styles : styles/accueil.css (classes v-*). Mouvement : transform et opacity seulement, tout reste à sa
 // place finale sous prefers-reduced-motion (le dégradé WebGL devient une image fixe).
 import { useEffect, useRef, useState, type ElementType, type ReactNode } from "react";
+import "../../styles/accueil.css"; // chargé avec la landing (import dynamique, T1 #25)
 import { SelecteurLangue } from "../../components/Barre";
 import { useLangue } from "../../i18n";
 import { monterDegrade } from "./degrade";

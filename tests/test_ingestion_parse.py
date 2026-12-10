@@ -77,7 +77,8 @@ def test_detecter_langue() -> None:
 
 
 def test_pdf_texte_titres_images_rendus(pdf_cours: Path, tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(parse, "ocr_page", lambda page, langue="fr": "Texte reconnu par OCR sur la page scannée")
+    monkeypatch.setattr(parse, "ocr_page_detail",
+                        lambda page, langue="fr": ("Texte reconnu par OCR sur la page scannée", 0.95))
     sortie = tmp_path / "out"
     course = parse_course(pdf_cours, dossier_sortie=sortie)
 
@@ -102,7 +103,7 @@ def test_pdf_texte_titres_images_rendus(pdf_cours: Path, tmp_path: Path, monkeyp
 
 
 def test_pdf_texte_brut_sans_rendu_ni_ocr(pdf_cours: Path, tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(parse, "ocr_page", lambda *a, **k: pytest.fail("OCR appelé"))
+    monkeypatch.setattr(parse, "ocr_page_detail", lambda *a, **k: pytest.fail("OCR appelé"))
     course = parse_course(pdf_cours, dossier_sortie=tmp_path / "out", rendu=False, ocr=False,
                           extraire_images=False)
     assert all(s.image_rendu is None and s.images == [] and not s.ocr for s in course.slides)
@@ -133,3 +134,95 @@ def test_format_refuse(tmp_path: Path) -> None:
     fichier.write_text("x")
     with pytest.raises(ValueError, match="format"):
         parse_course(fichier)
+
+
+# --------------------------------------------------------------------------- retours d'Ali (T1, PDF scanné)
+
+
+@pytest.mark.parametrize("titre, attendu", [
+    ("KM_C454e-20150908074708", False),  # titre écrit par un scanner Konica Minolta
+    ("Scan_0001", False),
+    ("PowerPoint Presentation", False),
+    ("Diapositive 1", False),
+    ("intro-cn-Ch01-class", False),
+    ("ASR2", False),
+    ("Introduction to machine learning", True),
+    ("Machine Learning - Lecture 2", True),
+    ("Continuity", True),
+])
+def test_titre_plausible(titre: str, attendu: bool) -> None:
+    assert parse.titre_plausible(titre) is attendu
+
+
+def test_titre_scanner_remplace_par_nom_de_fichier(tmp_path: Path, monkeypatch) -> None:
+    doc = pymupdf.open()
+    doc.new_page(width=400, height=300)
+    doc.set_metadata({"title": "KM_C454e-20150908074708"})
+    chemin = tmp_path / "cours_matrices.pdf"
+    doc.save(chemin)
+    monkeypatch.setattr(parse, "ocr_page_detail", lambda *a, **k: ("", None))
+    course = parse_course(chemin, dossier_sortie=tmp_path / "out", rendu=False)
+    assert course.titre == "Cours matrices"
+
+
+def test_ocr_peu_fiable_ecarte(pdf_cours: Path, tmp_path: Path, monkeypatch) -> None:
+    """Manuscrit : confiance basse et « mots » sans sens -> texte écarté, slide marquée pour le VLM."""
+    bruit = "MaticesGd S#am Matnt\nectreSContined) A. Ccanfinved)\nMltipliatio(InnerPcodoct) Hares3"
+    monkeypatch.setattr(parse, "ocr_page_detail", lambda *a, **k: (bruit, 0.73))
+    course = parse_course(pdf_cours, dossier_sortie=tmp_path / "out", rendu=False)
+    page_vide = course.slides[3]
+    assert page_vide.ocr and page_vide.texte == "" and page_vide.titre == ""
+
+
+def test_ocr_imprime_garde(pdf_cours: Path, tmp_path: Path, monkeypatch) -> None:
+    texte = "Classification consists in identifying\na decision boundary between objects of distinct classes."
+    monkeypatch.setattr(parse, "ocr_page_detail", lambda *a, **k: (texte, 0.97))
+    course = parse_course(pdf_cours, dossier_sortie=tmp_path / "out", rendu=False)
+    assert course.slides[3].ocr and "decision boundary" in course.slides[3].texte
+
+
+def test_plausibilite() -> None:
+    assert parse.plausibilite("A recap on statistical learning: Supervised learning") > 0.8
+    assert parse.plausibilite("MaticesGd ectreSContined) Mltipliatio(InnerPcodoct) LatrcesGreValuablein") < 0.3
+
+
+def test_tesseract_sans_francais(monkeypatch, caplog) -> None:
+    """fra.traineddata absent : OCR en anglais seul, avec un avertissement (et non une erreur)."""
+    monkeypatch.setattr(parse, "langues_tesseract", lambda: frozenset({"eng", "osd"}))
+    parse._langues_ocr.cache_clear()
+    with caplog.at_level("WARNING"):
+        assert parse._langues_ocr("fr") == "eng"
+    assert "fra" in caplog.text
+    monkeypatch.setattr(parse, "langues_tesseract", lambda: frozenset())
+    parse._langues_ocr.cache_clear()
+    assert parse._langues_ocr("fr") is None
+    parse._langues_ocr.cache_clear()
+
+
+def test_tesseract_en_echec_repli_rapidocr(monkeypatch) -> None:
+    monkeypatch.setattr(parse, "backend_ocr", lambda: "tesseract")
+
+    def echec(*_a, **_k):
+        raise RuntimeError("Failed loading language 'fra'")
+
+    monkeypatch.setattr(parse, "_ocr_tesseract", echec)
+    monkeypatch.setattr(parse, "_ocr_rapidocr", lambda pix: ("texte RapidOCR", 0.95))
+    page = pymupdf.open().new_page(width=100, height=100)
+    assert parse.ocr_page_detail(page, "fr") == ("texte RapidOCR", 0.95)
+
+
+def test_titre_pdf_espaces_en_fragments_separes() -> None:
+    """Certains PDF codent chaque espace dans un fragment à part : le titre ne doit pas coller les mots."""
+
+    class PageFactice:
+        rect = pymupdf.Rect(0, 0, 720, 405)
+
+        def get_text(self, _mode):
+            mots = ["Optimisation", " ", "pour", " ", "le", " ", "ML"]
+            titre = {"bbox": (98, 21, 300, 39), "spans": [{"text": m, "size": 24} for m in mots]}
+            # Une vraie slide a plus de texte courant que de titre (la taille médiane est celle du corps).
+            corps = [{"bbox": (40, 200 + 20 * i, 600, 215 + 20 * i),
+                      "spans": [{"text": f"Ligne de texte courant {i}", "size": 12}]} for i in range(8)]
+            return {"blocks": [{"lines": [titre]}, {"lines": corps}]}
+
+    assert parse._titre_pdf(PageFactice()) == "Optimisation pour le ML"

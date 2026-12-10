@@ -65,7 +65,17 @@ export interface AgentResponse {
   reponse: string;
   sources: Source[];
   score_fidelite: number | null;
+  /**
+   * `/explain` et `/ask` (api/models.py : ReponseTuteur) : message de repli (Q&A non disponible,
+   * LLM absent ou trop lent), pas une réponse sourcée. Affiché comme un avertissement, sans
+   * citation, et jamais mis en cache (T1 #28).
+   */
+  indisponible?: boolean;
 }
+
+/** Étapes de progression envoyées en SSE (`event: progression`, api/graphe.py : MESSAGES_ETAPES). */
+export const ETAPES_GENERATION = ["debut", "generation", "verification", "correction"] as const;
+export type EtapeGeneration = (typeof ETAPES_GENERATION)[number];
 
 export interface QCM {
   question: string;
@@ -109,5 +119,23 @@ export interface Ressource {
 }
 
 /** Identifiant de slide : « <course_id>__s<NNN> » (schemas.models.slide_id). */
+/** Étapes d'un dépôt côté API (`api/depot.py`). */
+export type EtatDepot = "attente" | "lecture" | "carte" | "indexation" | "pret" | "erreur";
+
+/** Réponse de POST /upload (202) et de GET /upload/{tache}/statut. */
+export interface TacheDepot {
+  tache: string;
+  etat: EtatDepot;
+  message: string;
+  nom_fichier: string;
+  course_id: string;
+  /** Rempli à l'état « pret ». */
+  cours: Course | null;
+  /** false + avertissement : cours utilisable, mais sans Q&A sourcé (bge-m3 absent…). */
+  indexe: boolean;
+  avertissement: string | null;
+  durees: Record<string, number>;
+}
+
 export const slideId = (courseId: string, numero: number) =>
   `${courseId}__s${String(numero).padStart(3, "0")}`;

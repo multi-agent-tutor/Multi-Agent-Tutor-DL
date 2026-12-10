@@ -27,6 +27,7 @@ import importlib
 import importlib.util
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -39,7 +40,7 @@ from agents.critic import critic_agent, quiz_verifie_agent, texte_sources, verif
 from agents.explainer import explainer_agent
 from agents.graph import AGENTS_BOUCHONS, INTENTIONS_CRITIQUEES, NOEUD_PAR_INTENTION, Agent, construire_graphe
 from agents.resources import resources_agent
-from api.models import NiveauBloom
+from api.models import NiveauBloom, ReponseTuteur
 from schemas.models import AgentResponse, Intention, Langue, Message, TutorState
 
 log = logging.getLogger(__name__)
@@ -105,13 +106,16 @@ MESSAGE_QA_INDISPONIBLE = "Le Q&A n'est pas disponible : modèles RAG non instal
 
 
 def repli_qa(state: TutorState) -> dict[str, Any]:
-    """Réponse du bouchon d'O1, avec un message clair à la place du texte provisoire."""
+    """Réponse du bouchon d'O1, avec un message clair à la place du texte provisoire.
+
+    Sans source : ce message ne vient pas du cours (T1 #28) ; ``vers_reponse`` le marque
+    ``indisponible``.
+    """
     sortie = AGENTS_BOUCHONS["question"](state)
     historique = list(sortie.get("historique", []))
     if historique and historique[-1].role == "tuteur":
         historique[-1] = Message(role="tuteur", contenu=MESSAGE_QA_INDISPONIBLE)
-    # Sans source (#28) : la pastille [Slide N] faisait passer ce message pour une réponse du cours.
-    return {**sortie, "reponse": MESSAGE_QA_INDISPONIBLE, "historique": historique, "sources": []}
+    return {**sortie, "reponse": MESSAGE_QA_INDISPONIBLE, "sources": [], "historique": historique}
 
 
 class AgentQAProtege:
@@ -146,11 +150,32 @@ class AgentQAProtege:
                     self.indisponible = repr(e)
         return repli_qa(state)
 
+    def reactiver(self) -> None:
+        """Réessayer le vrai Q&A (après l'indexation d'un cours déposé : l'index n'est plus vide)."""
+        with self._verrou:
+            if self.agent is not None and self.indisponible is not None:
+                log.info("agent Q&A réactivé après indexation (était : %s)", self.indisponible)
+                self.indisponible = None
+
 
 
 def agent_qa_disponible() -> bool:
     """``agents/qa.py`` (B3, Both) est-il présent ?"""
     return importlib.util.find_spec("agents.qa") is not None
+
+
+@dataclass
+class _Rag:
+    """Base Qdrant et agent Q&A du graphe courant : ``/upload`` indexe dans **cette** base
+    (Qdrant local ne s'ouvre que dans un seul processus, cf. Both)."""
+
+    store: Any = None
+    qa: AgentQAProtege | None = None
+    raison: str | None = None
+
+
+_RAG = _Rag()
+_VERROU_INDEX = threading.Lock()
 
 
 def construire_agent_qa() -> tuple[Agent, str]:
@@ -159,17 +184,51 @@ def construire_agent_qa() -> tuple[Agent, str]:
     ``API_QA=bouchon`` ou ``agents/qa.py`` absent : bouchon d'O1. Construction en échec : repli
     avec ``MESSAGE_QA_INDISPONIBLE`` (origine ``bouchon``).
     """
+    _RAG.store, _RAG.qa, _RAG.raison = None, None, None
     if mode_qa() == "bouchon" or not agent_qa_disponible():
+        _RAG.raison = "Q&A désactivé (API_QA=bouchon)" if mode_qa() == "bouchon" else "agents/qa.py absent"
         return AGENTS_BOUCHONS["question"], "bouchon"
     try:
-        # Même index que l'ingestion (POST /upload) : le tuteur partagé d'O5 indexe chaque cours
-        # déposé ; un second VectorStore sur qdrant_storage/ verrouillerait le dossier.
-        from agents.tuteur import tuteur_partage
-
-        return AgentQAProtege(tuteur_partage().agent_qa), "qa"
+        qa = importlib.import_module("agents.qa")
+        rerank = importlib.import_module("rag.rerank")
+        search = importlib.import_module("rag.search")
+        store_mod = importlib.import_module("rag.store")
+        store = store_mod.VectorStore(store_mod.BgeM3Embedder(), chemin=os.getenv("QDRANT_PATH", "qdrant_storage"))
+        _RAG.store = store
+        recherche = rerank.RechercheReranked(search.RechercheHybride(store), rerank.BgeReranker())
+        _RAG.qa = AgentQAProtege(qa.AgentQA(recherche))
+        return _RAG.qa, "qa"
     except Exception as e:  # modèles d'embedding ou index absents : on garde l'API utilisable
         log.warning("agents.qa présent mais non construit (%r) : repli Q&A", e)
-        return AgentQAProtege(None, raison=repr(e)), "bouchon"
+        _RAG.raison = repr(e)
+        _RAG.qa = AgentQAProtege(None, raison=repr(e))
+        return _RAG.qa, "bouchon"
+
+
+AVERTISSEMENT_NON_INDEXE = ("Cours non indexé ({raison}) : explication, quiz et ressources fonctionnent, "
+                            "mais pas le Q&A sourcé.")
+
+
+def indexer_cours_depose(course: Any) -> tuple[bool, str | None]:
+    """Indexer un cours déposé (``/upload``) dans la base Qdrant du graphe ; ``(indexe, avertissement)``.
+
+    Ne lève jamais : sans Q&A, sans base ou sans bge-m3, le cours reste utilisable. Après une
+    indexation réussie, un Q&A marqué indisponible (index vide au premier appel) est réactivé.
+    """
+    graphe()  # construit le Q&A et sa base au besoin
+    if _RAG.store is None:
+        return False, AVERTISSEMENT_NON_INDEXE.format(raison=_RAG.raison or "base RAG absente")
+    try:
+        index = importlib.import_module("rag.index")
+        with _VERROU_INDEX:
+            n = index.indexer_cours(_RAG.store, course)
+    except Exception as e:  # noqa: BLE001 — modèle bge-m3 non téléchargé, Qdrant…
+        log.warning("indexation de %s impossible : %r", getattr(course, "id", "?"), e)
+        return False, AVERTISSEMENT_NON_INDEXE.format(raison="modèle bge-m3 non installé ou base Qdrant indisponible")
+    log.info("cours %s indexé : %d chunks", getattr(course, "id", "?"), n)
+    if _RAG.qa is not None:
+        _RAG.qa.reactiver()
+    return True, None
 
 
 @lru_cache(maxsize=1)
@@ -201,12 +260,29 @@ class Evenement:
     brouillon: AgentResponse | None = None
 
 
-def vers_reponse(etat: TutorState) -> AgentResponse:
-    return AgentResponse(
+# Citations [Slide N] (mêmes formes que frontend/src/components/TexteRiche.tsx), fins de ligne et
+# marques de gras : jamais avalées dans une formule par ``delimiter_latex``.
+_HORS_FORMULE = re.compile(r"(\[(?:Slides?|Diapo(?:sitive)?s?|شريحة)\s*[\d\s,–-]+\]|\n|\*\*)", re.IGNORECASE)
+
+
+def delimiter_formules(texte: str) -> str:
+    r"""Entourer de ``$…$`` le LaTeX nu d'une réponse (``J(\theta) = \frac{1}{2m}…``) pour KaTeX (T1 #34).
+
+    Réutilise ``agents.quiz.delimiter_latex`` morceau par morceau, entre les citations, les fins de
+    ligne et les ``**`` : sinon « … y^{(i)})^2 [Slide 1] » donnerait une formule qui contient la citation.
+    """
+    morceaux = _HORS_FORMULE.split(texte)
+    return "".join(m if i % 2 else qz.delimiter_latex(m) for i, m in enumerate(morceaux))
+
+
+def vers_reponse(etat: TutorState) -> ReponseTuteur:
+    indisponible = etat.reponse.strip() == MESSAGE_QA_INDISPONIBLE
+    return ReponseTuteur(
         agent=AGENT_PAR_INTENTION.get(etat.intention or "question", "qa"),  # type: ignore[arg-type]
-        reponse=etat.reponse,
-        sources=etat.sources,
+        reponse=etat.reponse if indisponible else delimiter_formules(etat.reponse),
+        sources=[] if indisponible else etat.sources,
         score_fidelite=etat.score_fidelite,
+        indisponible=indisponible,
     )
 
 
@@ -337,9 +413,11 @@ __all__ = [
     "agent_qa_disponible",
     "construire_agent_qa",
     "critic_actif",
+    "delimiter_formules",
     "executer_avec_progression",
     "executer_tour",
     "graphe",
+    "indexer_cours_depose",
     "mode_qa",
     "repli_qa",
     "quiz_verifie",

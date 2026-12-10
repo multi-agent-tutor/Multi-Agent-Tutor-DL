@@ -5,9 +5,11 @@
   Avec ``?stream=1`` ou ``Accept: text/event-stream``, réponse en SSE (progression puis réponse).
 - ``GET /quiz`` : QCM de l'agent Quiz (A2) filtrés par le Critic (O3).
 - ``GET /resources`` (A4), ``GET /flashcards`` (A2), ``/flashcards/save|due|export`` et
-  ``/flashcards/{id}/review`` (SM-2, A6) : inchangés.
-- ``POST /upload`` (O5) : ingestion de Ghayth (H1 → H2 → H3) puis indexation pour le RAG (B1-B2),
-  via le tuteur partagé ``agents/tuteur.py`` ; le cours déposé est aussitôt utilisable.
+  ``/flashcards/{id}/review`` (SM-2, A6).
+- ``POST /upload`` (202) : fichier contrôlé (415 / 413 / 422), puis ingestion H1 + H3 et indexation
+  B2 en tâche de fond (``api/depot.py``), suivies par ``GET /upload/{tache}/statut``.
+- Cours : ceux de l'API, de ``data/processed/`` (ingérés) et le cours d'exemple ; ``GET /courses``
+  les liste, ``GET /course/{id}/{chemin}`` sert leurs images (rendu PNG des slides).
 - 504 si le LLM local dépasse ``API_TIMEOUT_LLM`` secondes (400 par défaut).
 
 Lancement : ``uvicorn api.main:app --reload`` puis http://localhost:8000/docs
@@ -18,35 +20,37 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import time
-import unicodedata
 from collections.abc import AsyncIterator
 from datetime import date
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi import Path as PathParam
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from agents import llm, srs
+from agents import quiz as qz
 from agents.quiz import brancher_cours, charger_cours, generer_flashcards
 from agents.resources import charger_slide, chercher_ressources
-from agents.tuteur import Tuteur, tuteur_partage
+from api import depot
 from api import graphe as tuteur
 from api.models import (
     QCM,
     AskRequest,
     CarteSRS,
+    CoursResume,
     Flashcard,
     NiveauBloom,
+    ReponseTuteur,
     Ressource,
     ReviewRequest,
     SaveFlashcardsRequest,
+    TacheDepot,
 )
 from schemas.models import (
     COURSE_ID_PATTERN,
@@ -69,8 +73,6 @@ if not log.handlers:  # visible sous uvicorn, qui ne configure que ses propres l
 
 EXEMPLE_COURS = Path(__file__).resolve().parent.parent / "schemas" / "exemples" / "exemple_cours.json"
 EXTENSIONS_ACCEPTEES = {".pdf": "pdf", ".pptx": "pptx"}
-DOSSIER_DEPOTS = Path(__file__).resolve().parent.parent / "data" / "raw" / "depots"
-TAILLE_MAX_DEPOT = 50 * 1024 * 1024
 
 # Origines du frontend en développement (Vite, CRA, Streamlit, page depot.html servie sur 8765).
 ORIGINES_FRONTEND = [
@@ -122,25 +124,9 @@ async def temps_de_reponse(request: Request, appel_suivant):  # type: ignore[no-
     return reponse
 
 
-def tuteur_complet() -> Tuteur:
-    """Le tuteur partagé (O5) : ingestion + index du RAG, avec les cours chargés par l'API."""
-    t = tuteur_partage()
-    for cours in COURS.values():
-        if cours.id not in t.cours:
-            t.ajouter_cours(cours)
-    return t
-
-
-def _course_id_depuis(nom: str) -> str:
-    """Identifiant de cours valide (minuscules ASCII, chiffres, « _ ») tiré du nom du fichier."""
-    base = unicodedata.normalize("NFKD", Path(nom).stem).encode("ascii", "ignore").decode().lower()
-    base = re.sub(r"[^a-z0-9]+", "_", base).strip("_")
-    return base or "cours"
-
-
 def _cours(course_id: str) -> Course:
-    # Cours de l'API, sinon déjà ingéré (data/processed, rechargé après un redémarrage) : #36.
-    cours = COURS.get(course_id) or charger_cours(course_id)
+    """Cours de l'API, sinon ingéré (``data/processed/<id>/course.json``), sinon d'exemple (#36, #31)."""
+    cours = charger_cours(course_id)
     if cours is None:
         raise HTTPException(status_code=404, detail=f"Cours inconnu : {course_id}")
     return cours
@@ -166,37 +152,72 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/upload", response_model=Course)
-async def upload(fichier: UploadFile = File(...), rapide: bool | None = None) -> Course:
-    """Recevoir un PDF/PPTX, l'ingérer (H1 → H2 → H3) et l'indexer : le cours est prêt pour les agents.
+@app.post("/upload", response_model=TacheDepot, status_code=202)
+async def upload(
+    fichier: UploadFile = File(...),
+    langue: Annotated[str | None, Form(description="fr | en | ar, ou auto (langue détectée)")] = None,
+) -> TacheDepot:
+    """Déposer un PDF/PPTX : contrôle immédiat, puis ingestion et indexation en tâche de fond.
 
-    ``rapide`` : texte seul, sans rendu, OCR ni VLM (par défaut : ``INGESTION_RAPIDE`` ou le jeu
-    de modèles du tuteur, voir ``agents/tuteur.py``). 422 si le fichier est illisible ou vide.
+    415 si ce n'est ni un PDF ni un PPTX, 413 au-delà de 50 Mo, 422 si le fichier est vide,
+    corrompu ou sans slide (#30). Suivre ensuite ``GET /upload/{tache}/statut`` jusqu'à ``pret``.
     """
-    extension = Path(fichier.filename or "").suffix.lower()
-    if extension not in EXTENSIONS_ACCEPTEES:
+    nom = Path(fichier.filename or "").name
+    if Path(nom).suffix.lower() not in EXTENSIONS_ACCEPTEES:
         raise HTTPException(status_code=415, detail="Seuls les fichiers PDF et PPTX sont acceptés")
     contenu = await fichier.read()
-    if len(contenu) > TAILLE_MAX_DEPOT:
+    if len(contenu) > depot.TAILLE_MAX:
         raise HTTPException(status_code=413, detail="Fichier trop volumineux (50 Mo au plus)")
-    DOSSIER_DEPOTS.mkdir(parents=True, exist_ok=True)
-    course_id = _course_id_depuis(fichier.filename or "cours")
-    chemin = DOSSIER_DEPOTS / f"{course_id}{extension}"
-    chemin.write_bytes(contenu)
     try:
-        cours = await run_in_threadpool(tuteur_complet().ingerer, chemin, rapide=rapide, course_id=course_id)
-    except Exception as e:  # noqa: BLE001 - fichier illisible : message clair plutôt qu'une 500
-        log.warning("ingestion impossible pour %s : %s", chemin.name, e)
-        raise HTTPException(status_code=422, detail=f"Ce fichier n'a pas pu être lu : {e}") from e
-    if not any((s.texte or s.titre).strip() for s in cours.slides):
-        raise HTTPException(status_code=422, detail="Ce fichier n'a pas pu être lu : aucun texte trouvé")
-    COURS[cours.id] = cours
-    return cours
+        await run_in_threadpool(depot.verifier_fichier, nom, contenu)
+    except depot.FichierInvalide as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    choix = (langue or "").strip().lower()
+    langue_cours = choix if choix in ("fr", "en", "ar") else None
+    tache = await run_in_threadpool(depot.lancer, nom, contenu, langue_cours)  # type: ignore[arg-type]
+    return TacheDepot.model_validate(tache.statut())
+
+
+@app.get("/upload/{tache_id}/statut", response_model=TacheDepot)
+def upload_statut(tache_id: str) -> TacheDepot:
+    """État d'un dépôt : ``attente``, ``lecture``, ``carte``, ``indexation``, ``pret`` ou ``erreur``."""
+    tache = depot.tache(tache_id)
+    if tache is None:
+        raise HTTPException(status_code=404, detail=f"Dépôt inconnu : {tache_id}")
+    return TacheDepot.model_validate(tache.statut())
+
+
+@app.get("/courses", response_model=list[CoursResume])
+def courses() -> list[CoursResume]:
+    """Cours disponibles : ceux de l'API (dont l'exemple) et ceux ingérés dans ``data/processed/``."""
+    vus: dict[str, Course] = dict(COURS)
+    for fichier in sorted(qz.DOSSIER_PROCESSED.glob("*/course.json")):
+        if fichier.parent.name not in vus:
+            cours = charger_cours(fichier.parent.name)
+            if cours is not None:
+                vus[cours.id] = cours
+    return [CoursResume(id=c.id, titre=c.titre, format=c.format, langue=c.langue, nombre_slides=c.nombre_slides)
+            for c in vus.values()]
 
 
 @app.get("/course/{course_id}", response_model=Course)
 def get_course(course_id: str) -> Course:
     return _cours(course_id)
+
+
+@app.get("/course/{course_id}/{chemin:path}", response_class=FileResponse)
+def fichier_cours(
+    course_id: Annotated[str, PathParam(pattern=COURSE_ID_PATTERN)],
+    chemin: str,
+) -> FileResponse:
+    """Fichier d'un cours ingéré (rendu PNG ``slides/sNNN.png``, images) : ``data/processed/<id>/<chemin>``."""
+    racine = (qz.DOSSIER_PROCESSED / course_id).resolve()
+    cible = (racine / chemin).resolve()
+    if not cible.is_relative_to(racine) or cible == racine:
+        raise HTTPException(status_code=404, detail="Fichier introuvable")
+    if not cible.is_file() or cible.name == "course.json" or cible.suffix.lower() == ".json":
+        raise HTTPException(status_code=404, detail="Fichier introuvable")
+    return FileResponse(cible)
 
 
 # --------------------------------------------------------------------------- agents texte (A3)
@@ -206,16 +227,21 @@ def _veut_flux(stream: bool, accept: str | None) -> bool:
     return stream or "text/event-stream" in (accept or "").lower()
 
 
-def _repli(state: TutorState, motif: str) -> AgentResponse:
-    """Réponse de secours (LLM indisponible ou trop lent) : le texte de la slide, cité."""
+def _repli(state: TutorState, motif: str) -> ReponseTuteur:
+    """Réponse de secours (LLM indisponible ou trop lent) : le texte de la slide, cité.
+
+    ``indisponible=True`` : le frontend l'affiche comme un avertissement, sans citation, et ne
+    la garde pas en cache (T1 #28 / #26).
+    """
     cours = charger_cours(state.course_id)
     slide = cours.slides[state.slide_courante - 1] if cours else None
     contenu = (slide.texte or slide.titre).strip() if slide else ""
     agent = "explainer" if state.intention == "expliquer" else "qa"
-    return AgentResponse(
+    return ReponseTuteur(
         agent=agent,
         reponse=f"{motif}\n\nContenu de la slide : {contenu} [Slide {state.slide_courante}]",
         sources=[Source(course_id=state.course_id, numero=state.slide_courante, extrait=contenu[:300])],
+        indisponible=True,
     )
 
 
@@ -290,10 +316,10 @@ async def _repondre(state: TutorState, route: str, flux: bool) -> Response:
     return JSONResponse(reponse.model_dump(mode="json"))
 
 
-DESCRIPTION_FLUX = "Réponse SSE (text/event-stream) : progression puis AgentResponse final"
+DESCRIPTION_FLUX = "Réponse SSE (text/event-stream) : progression puis ReponseTuteur final"
 
 
-@app.get("/slide/{slide_id}/explain", response_model=AgentResponse)
+@app.get("/slide/{slide_id}/explain", response_model=ReponseTuteur)
 async def explain(
     slide_id: Annotated[str, PathParam(pattern=SLIDE_ID_PATTERN)],
     niveau: Niveau = "intermediaire",
@@ -314,7 +340,7 @@ async def explain(
     return await _repondre(state, "explain", _veut_flux(stream, accept))
 
 
-@app.post("/ask", response_model=AgentResponse)
+@app.post("/ask", response_model=ReponseTuteur)
 async def ask(
     requete: AskRequest,
     stream: Annotated[bool, Query(description=DESCRIPTION_FLUX)] = False,
@@ -356,6 +382,10 @@ async def quiz(
     except asyncio.TimeoutError as e:
         raise HTTPException(status_code=504, detail=f"le modèle local n'a pas répondu en "
                                                     f"{tuteur.timeout_llm():.0f} s") from e
+    except Exception as e:  # noqa: BLE001 — #32 : jamais de 500 sans en-tête CORS
+        log.error("quiz : erreur inattendue : %r", e, exc_info=True)
+        response.headers["X-Quiz-Message"] = quote(f"Quiz indisponible : erreur interne ({e.__class__.__name__}).")
+        return []
     if resultat.message:
         response.headers["X-Quiz-Message"] = quote(resultat.message)
     return resultat.qcm
@@ -368,9 +398,17 @@ def flashcards(
     n: Annotated[int, Query(ge=1, le=10)] = 5,
     langue: Langue | None = None,
 ) -> list[Flashcard]:
-    """Flashcards de l'agent Quiz (A2) ; sans LLM, une carte titre → texte par slide."""
+    """Flashcards de l'agent Quiz (A2) ; sans LLM, une carte titre → texte par slide.
+
+    503 (avec en-têtes CORS, lisible par le frontend) si la génération échoue de façon inattendue (#32).
+    """
     _verifier_cible(course_id, slide)
-    return generer_flashcards(course_id, slide, n, langue=langue)
+    try:
+        return generer_flashcards(course_id, slide, n, langue=langue)
+    except Exception as e:  # noqa: BLE001 — #32 : une 500 n'a pas d'en-tête CORS
+        log.error("flashcards : erreur inattendue : %r", e, exc_info=True)
+        raise HTTPException(status_code=503, detail=f"Flashcards indisponibles : erreur interne "
+                                                    f"({e.__class__.__name__}).") from e
 
 
 UtilisateurQuery = Annotated[str, Query(min_length=1, max_length=100)]
@@ -444,8 +482,8 @@ def resources(
 
 
 def _slide_connue(course_id: str, numero: int) -> Slide | None:
-    """Slide d'un cours chargé par l'API, sinon d'un cours ingéré dans ``data/processed``."""
-    cours = COURS.get(course_id)
+    """Slide d'un cours de l'API ou ingéré (même recherche que ``/course``, #31), sinon ``charger_slide``."""
+    cours = charger_cours(course_id)
     if cours is not None and 1 <= numero <= cours.nombre_slides:
         return cours.slides[numero - 1]
     return charger_slide(course_id, numero)

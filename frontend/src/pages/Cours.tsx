@@ -1,12 +1,13 @@
 // Page Cours (maquette D2 cours.html) : slide à gauche, explication et questions à droite.
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { api, ErreurApi, estAnnulation, lireReponseAgent, urlImageSlide } from "../api";
+import { cleExplication, lireCache, suivreExplication } from "../explications";
 import { Attente, Erreur } from "../components/Attente";
 import { Icone } from "../components/Icones";
 import { Mascotte, type EtatMascotte } from "../components/Mascotte";
-import { Citation, Formule, TexteEnLigne, TexteRiche } from "../components/TexteRiche";
+import { Citation, Formule, sansCitations, TexteEnLigne, TexteRiche } from "../components/TexteRiche";
 import { useLangue, type CleTexte } from "../i18n";
-import { MAX_HISTORIQUE, type AgentResponse, type Course, type Message, type Niveau, type Ressource, type Slide, type Source } from "../types";
+import { ETAPES_GENERATION, MAX_HISTORIQUE, type AgentResponse, type Course, type Message, type Niveau, type Ressource, type Slide, type Source } from "../types";
 import type { Maitrise } from "../maitrise";
 
 const NIVEAUX: Niveau[] = ["debutant", "intermediaire", "avance"];
@@ -262,19 +263,31 @@ function Navigation({
 // ---------------------------------------------------------------- explication
 
 type EtatGeneration =
-  | { statut: "attente"; texte: string }
-  | { statut: "ecriture"; texte: string }
+  | { statut: "attente"; texte: string; etapes: string[]; debut: number }
+  | { statut: "ecriture"; texte: string; etapes: string[]; debut: number }
   | { statut: "pret"; texte: string; reponse: AgentResponse }
   | { statut: "erreur"; texte: string; erreur: string };
 
-const RETENIR = /^\s*(?:À retenir|A retenir|Key takeaway|To remember|للتذكّر|للتذكر)\s*[:：]\s*/i;
+// Libellés en tête de paragraphe, avec ou sans Markdown : « À retenir : », « **À retenir** : »,
+// « **À retenir :** », « ### À retenir ». Sans « : », « ** » ni « # », ce n'est pas un libellé.
+const libelle = (mots: string) =>
+  new RegExp(String.raw`^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*(?:${mots})\s*(?:\*\*|__)?\s*[:：]?\s*(?:\*\*|__)?\s*`, "i");
+const RETENIR = libelle("À retenir|A retenir|Key takeaway|To remember|للتذكّر|للتذكر");
+const IDEE = libelle("Idée clé|Idee cle|Key idea|Main idea|الفكرة الرئيسية|الفكرة الأساسية");
+
+/** Retirer le libellé `motif` en tête de `texte` ; null s'il n'y en a pas. */
+function sansLibelle(texte: string, motif: RegExp): string | null {
+  const m = texte.match(motif);
+  return m && /[:：*_#]/.test(m[0]) ? texte.slice(m[0].length) : null;
+}
 
 /** Structurer le texte libre de l'Explainer : idée clé, détail, « à retenir ». */
 function structurer(texte: string) {
   const paragraphes = texte.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
-  const retenir = paragraphes.find((p) => RETENIR.test(p));
+  const retenir = paragraphes.find((p) => sansLibelle(p, RETENIR) !== null);
   const reste = paragraphes.filter((p) => p !== retenir);
-  const premier = reste.shift() ?? "";
+  const tete = reste.shift() ?? "";
+  const premier = sansLibelle(tete, IDEE) ?? tete;
   // Première phrase (hors formules $…$) = idée clé ; la suite = « En détail ».
   let dansFormule = false;
   let coupe = -1;
@@ -290,7 +303,7 @@ function structurer(texte: string) {
   return {
     idee,
     detail: [suite, ...reste].filter(Boolean).join("\n\n"),
-    retenir: retenir?.replace(RETENIR, "") ?? null,
+    retenir: retenir ? sansLibelle(retenir, RETENIR) : null,
   };
 }
 
@@ -311,54 +324,69 @@ function Explication({
   surComprise: () => void;
   surTester: () => void;
 }) {
-  const { t, rtl } = useLangue();
-  const cache = useRef(new Map<string, AgentResponse>());
-  const annulation = useRef<AbortController | null>(null);
-  const [etat, setEtat] = useState<EtatGeneration>({ statut: "attente", texte: "" });
+  const { t, rtl, langue } = useLangue();
+  const annulation = useRef<(() => void) | null>(null);
+  const [etat, setEtat] = useState<EtatGeneration>(() => ({ statut: "attente", texte: "", etapes: [], debut: Date.now() }));
   const [essai, setEssai] = useState(0);
   const [trace, setTrace] = useState(false);
   const [ressourcesOuvertes, setRessourcesOuvertes] = useState(false);
-  const cle = `${cours.id}|${slide.numero}|${niveau}`;
+  // Cache par (slide, niveau, langue) gardé dans sessionStorage, requêtes identiques partagées (T1 #26).
+  const cle = cleExplication(cours.id, slide.numero, niveau, langue);
 
   useEffect(() => {
-    const enCache = cache.current.get(cle);
+    const enCache = lireCache(cle);
     if (enCache) {
+      annulation.current = null;
       setEtat({ statut: "pret", texte: enCache.reponse, reponse: enCache });
       setTrace(false);
       return;
     }
-    const ctrl = new AbortController();
-    annulation.current = ctrl;
-    setEtat((e) => ({ statut: "attente", texte: e.texte }));
+    let actif = true;
+    let suivi: ReturnType<typeof suivreExplication> | null = null;
+    annulation.current = () => suivi?.annuler();
+    setEtat((e) => ({ statut: "attente", texte: e.texte, etapes: [], debut: Date.now() }));
     // Petit délai : une navigation rapide entre slides ne lance pas une génération par slide.
-    const minuteur = setTimeout(async () => {
-      try {
-        const res = await api.expliquer(cours.id, slide.numero, niveau, ctrl.signal);
-        const reponse = await lireReponseAgent(res, (texte) => setEtat({ statut: "ecriture", texte }), ctrl.signal);
-        cache.current.set(cle, reponse);
-        setEtat({ statut: "pret", texte: reponse.reponse, reponse });
-        setTrace(true);
-        surComprise();
-      } catch (e) {
-        if (estAnnulation(e)) return;
-        setEtat({ statut: "erreur", texte: "", erreur: e instanceof ErreurApi ? e.message : String(e) });
-      }
+    const minuteur = setTimeout(() => {
+      suivi = suivreExplication({ courseId: cours.id, numero: slide.numero, niveau, langue }, (s) => {
+        if (!actif) return;
+        // Tant que le modèle n'a rien renvoyé, on reste en attente (indicateur visible, T1 #35).
+        setEtat((e) =>
+          s.texte
+            ? { statut: "ecriture", texte: s.texte, etapes: s.etapes, debut: s.debut }
+            : { statut: "attente", texte: e.statut === "attente" ? e.texte : "", etapes: s.etapes, debut: s.debut },
+        );
+      });
+      suivi.promesse.then(
+        (reponse) => {
+          if (!actif) return;
+          setEtat({ statut: "pret", texte: reponse.reponse, reponse });
+          setTrace(!reponse.indisponible);
+          if (!reponse.indisponible) surComprise();
+        },
+        (e) => {
+          if (!actif || estAnnulation(e)) return;
+          setEtat({ statut: "erreur", texte: "", erreur: e instanceof ErreurApi ? e.message : String(e) });
+        },
+      );
     }, 300);
     return () => {
+      actif = false;
       clearTimeout(minuteur);
-      ctrl.abort();
+      suivi?.arreter(); // la requête continue et remplira le cache
     };
   }, [cle, essai]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => setRessourcesOuvertes(false), [slide.numero]);
 
   const annuler = () => {
-    annulation.current?.abort();
+    annulation.current?.();
     setEtat({ statut: "erreur", texte: "", erreur: t("annuler") });
   };
 
   const occupe = etat.statut === "attente" || etat.statut === "ecriture";
+  const indisponible = etat.statut === "pret" && etat.reponse.indisponible === true;
   const { idee, detail, retenir } = structurer(etat.texte);
+  const etapeCourante = occupe ? etat.etapes.at(-1) : undefined;
   const formule = slide.formules_latex[0];
   const precedente = slide.numero > 1 ? cours.slides[slide.numero - 2] : null;
   const fidelite = etat.statut === "pret" ? etat.reponse.score_fidelite : null;
@@ -368,7 +396,7 @@ function Explication({
   return (
     <section className="panneau explication" aria-labelledby="titre-explication" aria-busy={occupe}>
       <div className="tete-panneau">
-        <Mascotte etat={occupe ? "reflechit" : etat.statut === "erreur" ? "oups" : ""} />
+        <Mascotte etat={occupe ? "reflechit" : etat.statut === "erreur" || indisponible ? "oups" : ""} />
         <div>
           <h2 id="titre-explication">{t("expl")}</h2>
           <div className="sous">
@@ -399,10 +427,30 @@ function Explication({
         ))}
       </div>
 
-      {etat.statut === "attente" && <Attente surAnnuler={annuler} />}
+      {/* Visible pendant toute la génération (1 à 4 min) : étape SSE, secondes, Annuler (T1 #35). */}
+      {occupe && (
+        <Attente
+          surAnnuler={annuler}
+          debut={etat.debut}
+          libelle={etapeCourante && ETAPES_GENERATION.includes(etapeCourante as never) ? t(`etape-${etapeCourante}` as CleTexte) : undefined}
+        >
+          {etat.etapes.length > 0 && <EtapesGeneration etapes={etat.etapes} />}
+        </Attente>
+      )}
       {etat.statut === "erreur" && <Erreur message={etat.erreur} surReessayer={() => setEssai((x) => x + 1)} />}
 
-      {etat.texte && (
+      {/* Message de repli (LLM absent ou trop lent) : avertissement, sans citation (T1 #28). */}
+      {indisponible && (
+        <div className="avertissement" role="status">
+          <h3>{t("indispo")}</h3>
+          <TexteRiche texte={sansCitations(etat.texte)} />
+          <button type="button" className="bouton" onClick={() => setEssai((x) => x + 1)}>
+            {t("reessayer")}
+          </button>
+        </div>
+      )}
+
+      {etat.texte && !indisponible && (
         <div className={etat.statut === "attente" ? "contenu genere" : "contenu"} aria-live="polite">
           <p className={`idee${!detail ? ecriture : ""}`} dir="auto">
             <TexteEnLigne texte={idee} surCitation={surCitation} />
@@ -473,6 +521,25 @@ function Explication({
   );
 }
 
+/** Étapes de la génération reçues en SSE : les précédentes cochées, la courante en cours. */
+function EtapesGeneration({ etapes }: { etapes: string[] }) {
+  const { t } = useLangue();
+  const connues = etapes.filter((e, i) => ETAPES_GENERATION.includes(e as never) && etapes.indexOf(e) === i);
+  if (connues.length < 2) return null; // une seule étape : déjà dans le libellé
+  return (
+    <ol className="etapes-generation">
+      {connues.map((e, i) => {
+        const courante = i === connues.length - 1;
+        return (
+          <li key={e} data-etat={courante ? "courante" : "faite"} aria-current={courante ? "step" : undefined}>
+            {t(`etape-${e}` as CleTexte)}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 // ---------------------------------------------------------------- ressources (A4)
 
 function Ressources({ cours, numero, niveau }: { cours: Course; numero: number; niveau: Niveau }) {
@@ -530,12 +597,14 @@ interface Tour {
   texte: string;
   statut: "attente" | "ecriture" | "pret" | "erreur";
   sources?: Source[];
+  /** Message de repli de l'API (Q&A non disponible…) : avertissement sans citation (T1 #28). */
+  indisponible?: boolean;
 }
 
 /** Historique envoyé à /ask : tours terminés (sans erreurs ni bulles vides), les plus récents. */
 function historiqueDe(tours: Tour[]): Message[] {
   return tours
-    .filter((x) => x.statut === "pret" && x.texte.trim())
+    .filter((x) => x.statut === "pret" && !x.indisponible && x.texte.trim())
     .map((x): Message => ({ role: x.role === "etudiant" ? "utilisateur" : "tuteur", contenu: x.texte }))
     .slice(-MAX_HISTORIQUE);
 }
@@ -589,7 +658,8 @@ function Questions({
         ctrl.signal,
       );
       const r = await lireReponseAgent(res, (partiel) => majTuteur(id, { texte: partiel, statut: "ecriture" }), ctrl.signal);
-      majTuteur(id, { texte: r.reponse, statut: "pret", sources: r.sources });
+      const indisponible = r.indisponible === true;
+      majTuteur(id, { texte: r.reponse, statut: "pret", sources: indisponible ? [] : r.sources, indisponible });
     } catch (e) {
       const message = estAnnulation(e) ? t("annuler") : e instanceof ErreurApi ? e.message : String(e);
       majTuteur(id, { texte: message, statut: "erreur" });
@@ -659,8 +729,10 @@ function Questions({
 
 function TourTuteur({ tour, surCitation, surAnnuler }: { tour: Tour; surCitation: (n: number) => void; surAnnuler: () => void }) {
   const { t } = useLangue();
-  // Une réponse sans source est un refus honnête (« ce n'est pas dans le cours »).
-  const refus = tour.statut === "pret" && (tour.sources?.length ?? 0) === 0;
+  // Une réponse sans source est un refus honnête (« ce n'est pas dans le cours ») ; un message
+  // de repli de l'API (Q&A non disponible) s'affiche de la même façon, sans citation (T1 #28).
+  const indisponible = tour.statut === "pret" && tour.indisponible === true;
+  const refus = tour.statut === "pret" && (indisponible || (tour.sources?.length ?? 0) === 0);
   const [etatMascotte, setEtatMascotte] = useState<EtatMascotte>("reflechit");
   useEffect(() => {
     if (tour.statut === "attente" || tour.statut === "ecriture") return setEtatMascotte("reflechit");
@@ -673,8 +745,9 @@ function TourTuteur({ tour, surCitation, surAnnuler }: { tour: Tour; surCitation
   }, [tour.statut, refus]);
 
   // Sources renvoyées par l'agent mais non citées dans le texte : ajoutées en fin de bulle.
-  const citees = new Set([...tour.texte.matchAll(/\[Slides?\s*(\d+)/gi)].map((m) => Number(m[1])));
-  const enPlus = [...new Set((tour.sources ?? []).map((s) => s.numero))].filter((n) => !citees.has(n));
+  const texte = indisponible ? sansCitations(tour.texte) : tour.texte;
+  const citees = new Set([...texte.matchAll(/\[Slides?\s*(\d+)/gi)].map((m) => Number(m[1])));
+  const enPlus = indisponible ? [] : [...new Set((tour.sources ?? []).map((s) => s.numero))].filter((n) => !citees.has(n));
 
   const classe = ["bulle", tour.statut === "ecriture" && "curseur-ecriture", (refus || tour.statut === "erreur") && "refus"]
     .filter(Boolean)
@@ -682,14 +755,15 @@ function TourTuteur({ tour, surCitation, surAnnuler }: { tour: Tour; surCitation
   return (
     <div className="tour tuteur entre">
       <Mascotte etat={etatMascotte} taille={34} />
-      <div className={classe} title={refus ? t("refus") : undefined} dir="auto">
+      <div className={classe} title={indisponible ? t("indispo") : refus ? t("refus") : undefined} dir="auto">
         {tour.statut === "attente" ? (
           <Attente surAnnuler={surAnnuler} />
         ) : tour.statut === "ecriture" ? (
           tour.texte
         ) : (
           <>
-            <TexteRiche texte={tour.texte} surCitation={surCitation} classeParagraphe="paragraphe-bulle" />
+            {indisponible && <strong className="titre-avertissement">{t("indispo")}</strong>}
+            <TexteRiche texte={texte} surCitation={surCitation} classeParagraphe="paragraphe-bulle" />
             {enPlus.map((n) => (
               <Citation key={n} numero={n} surCitation={surCitation} />
             ))}

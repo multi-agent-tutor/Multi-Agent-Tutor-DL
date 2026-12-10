@@ -51,6 +51,18 @@ Sorties dans `data/processed/<course_id>/` (ignoré par Git) :
   dessiné en vectoriel, cas des PDF decktape). Backend `OCR_BACKEND` : `auto` (Tesseract s'il est
   installé, sinon **RapidOCR** : pip seul, sans logiciel système), `tesseract`, `rapidocr`, `aucun`.
   L'OCR n'est retenu que s'il apporte nettement plus de mots que la couche texte.
+- **OCR peu fiable** (écriture manuscrite) : détecté par la part de mots plausibles (< 0,5) et la
+  confiance moyenne de RapidOCR (< 0,85 ; imprimé ≥ 0,90, manuscrit ≈ 0,73). Son texte est **écarté**
+  (du texte faux fausserait concepts, RAG et réponses) et la slide reste `ocr=True` : c'est au VLM (H2)
+  de la décrire. `ingestion.est_scanne(course)` signale un cours dans ce cas (à passer au VLM même
+  en ingestion rapide).
+- **Tesseract** : seules les langues installées sont utilisées (`tesseract --list-langs`). Sans
+  `fra.traineddata`, l'OCR se fait en anglais avec un avertissement ; si Tesseract échoue, repli sur
+  RapidOCR. Pour le français : cocher « French » dans l'installeur UB-Mannheim, ou copier
+  [`fra.traineddata`](https://github.com/tesseract-ocr/tessdata_fast) dans le dossier `tessdata`.
+- **Titre du cours** : inventaire C1/G2, sinon métadonnées du PDF si elles sont plausibles (les titres de
+  scanner comme `KM_C454e-20150908074708`, `Diapositive 1` ou `PowerPoint Presentation` sont rejetés),
+  sinon le premier titre de slide plausible, sinon le nom du fichier mis en forme.
 - Nettoyage : en-têtes/pieds de page répétés sur ≥ 50 % des slides retirés, numéros de page et
   puces isolées supprimés.
 - Métadonnées : titre, langue et `source_url` lus dans les inventaires C1/G2 s'ils existent,
