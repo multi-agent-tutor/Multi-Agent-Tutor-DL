@@ -56,7 +56,10 @@ Navigation par le hash de l'URL (le bouton Précédent du navigateur fonctionne)
   XMLHttpRequest pour suivre l'envoi (pourcentage), puis les **vraies étapes** du serveur, lues toutes les 0,8 s
   sur `GET /upload/{tache}/statut` (lecture + OCR, carte des concepts, indexation RAG ; avertissement si le cours
   n'a pas pu être indexé), erreur avec « Réessayer », annulation, panneau « cours prêt »
-  qui ouvre la page Cours ou Quiz. « Cours déjà déposés » : les derniers cours ouverts (`localStorage`,
+  qui ouvre la page Cours ou Quiz. Le dépôt est réel (`api/depot.py`) : le cours déposé est ingéré et indexé
+  par l'API. Pour un **PDF scanné**, le cours est prêt tout de suite puis enrichi par le VLM en tâche de fond :
+  `components/Enrichissement.tsx` suit `GET /course/{id}/enrichissement` (page n / total, minutes restantes)
+  sur les pages Dépôt et Cours, et recharge le cours une fois enrichi. « Cours déjà déposés » : les derniers cours ouverts (`localStorage`,
   `mat-cours-recents`), rouverts par `GET /course/{id}`.
 - **Cours** et **Quiz** : barre de l'outil avec onglets Déposer / Cours / Quiz, logo vers l'accueil.
 
@@ -73,8 +76,11 @@ docs/maquettes/accueil/accueil.css <fichier>` puis remplacer le début de `accue
 | Page | Zone | Route |
 |---|---|---|
 | Dépôt | envoi d'un support PDF/PPTX (champ `fichier`, et `langue` si choisie), puis suivi | `POST /upload` (202), `GET /upload/{tache}/statut` |
+| Dépôt, Cours | enrichissement VLM d'un cours scanné | `GET /course/{id}/enrichissement` |
 | Cours | slide à gauche (titre, texte, formules KaTeX, figures), navigation, bande de maîtrise | `GET /course/{id}` |
-| Cours | explication à 3 niveaux (débutant / intermédiaire / avancé) | `GET /slide/{id}/explain?niveau=` |
+| Cours | image de la slide (rendu PNG) | `GET /course/{id}/{image_rendu}` |
+| Cours | explication à 3 niveaux (débutant / intermédiaire / avancé) | `GET /slide/{id}/explain?niveau=&langue=` |
+| Cours | lecture audio de l'explication (« Écouter », Piper) | `GET /slide/{id}/audio?niveau=&langue=` |
 | Cours | ressources de la slide (titre, type, justification, lien) | `GET /resources?slide_id=&niveau=&langue=` |
 | Cours | chat Q&A avec citations `[Slide N]` | `POST /ask` |
 | Quiz | QCM une question à la fois, retour immédiat, score | `GET /quiz?course_id=&slide=&n=&langue=` |
@@ -83,7 +89,11 @@ docs/maquettes/accueil/accueil.css <fichier>` puis remplacer le début de `accue
 | Quiz | export Anki (.apkg) | `GET /flashcards/export` |
 
 - **Langue** : FR / EN / AR dans la barre du haut (et dans la barre de la landing) ; en arabe, la page passe en RTL (`dir="rtl"`). La langue est
-  envoyée à `/ask`, `/quiz`, `/flashcards` et `/resources`.
+  envoyée à `/slide/{id}/explain`, `/slide/{id}/audio`, `/ask`, `/quiz`, `/flashcards` et `/resources`.
+- **Écouter** (A7) : bouton sous l'explication (`components/LectureAudio.tsx`), actif quand l'explication est
+  prête : préparation (clic = annuler), lecture, pause / reprise, voix Piper locale de la langue de l'interface.
+  Le WAV est gardé en mémoire pour la session. Voix absente : l'API répond 503 et le message (avec la commande
+  d'installation) s'affiche sous le bouton.
 - **Citations** : `[Slide N]`, `[Slides 3, 5]` et `[Slide 3-5]` deviennent des pastilles jaunes cliquables qui
   amènent à la slide (depuis le quiz aussi). Les sources renvoyées mais non citées dans le texte sont ajoutées en fin
   de réponse. Une réponse du Q&A sans aucune source est affichée comme un refus honnête (bulle en pointillés).
@@ -103,8 +113,13 @@ docs/maquettes/accueil/accueil.css <fichier>` puis remplacer le début de `accue
 Q&A, Critic O3) et le LLM local. Sur CPU, une explication prend environ 2 min sans Critic et 3 à 5 min avec
 (mesuré sur la slide `ml_regression_lineaire_fr__s002`, niveau débutant, Qwen2.5-3B Q4). Pendant la génération,
 la mascotte « réfléchit », un compteur affiche le temps écoulé (avec un avertissement après 15 s) et un bouton
-permet d'annuler. Les explications déjà reçues sont gardées en cache (slide × niveau) et un délai de 300 ms évite
-de lancer une génération à chaque slide quand on navigue vite.
+permet d'annuler. Un délai de 300 ms évite de lancer une génération à chaque slide quand on navigue vite.
+
+**Cache des explications** (`src/explications.ts`, T1 #26) : une explication déjà obtenue n'est jamais regénérée.
+Elle est gardée par (cours, slide, niveau, langue) dans `sessionStorage` (préfixe `mat-expl:`), donc elle survit
+au rechargement de la page (cache en mémoire si le stockage est indisponible). Une requête identique déjà en
+cours est partagée au lieu d'être relancée, et une requête quittée (changement de slide) continue et remplit le
+cache. Côté serveur, l'API garde aussi chaque explication (`api/explications.py`), réutilisée par `/audio`.
 
 Le frontend envoie `Accept: text/event-stream, application/json` : l'API répond alors en **SSE** (format détaillé
 dans [`api/README.md`](../api/README.md#streaming-sse-slideidexplain-ask)). `lireReponseAgent` (`src/api.ts`) lit :
@@ -131,12 +146,15 @@ frontend/
 ├── public/fonts/        polices woff2 (copiées de docs/maquettes/fonts/, branche ons)
 ├── public/img/          logo, logo-icone, logo-tete, favicon (copiés de assets/, branche both)
 └── src/
+    ├── App.tsx          navigation par hash, chargement différé de la landing (React.lazy)
     ├── api.ts           client de l'API, lecture JSON/SSE, export Anki
+    ├── explications.ts  cache des explications (sessionStorage) et requêtes partagées
     ├── types.ts         miroir TypeScript de schemas/models.py et api/models.py
     ├── i18n.tsx         libellés FR / EN / AR, bascule RTL
     ├── maitrise.ts      état vue / comprise / testée des slides
     ├── recents.ts       cours déjà déposés (page Dépôt)
-    ├── components/      barre du haut, mascotte, icônes, texte riche (KaTeX + citations), attente
+    ├── components/      barre du haut, mascotte, icônes, texte riche (KaTeX + citations), attente,
+    │                    LectureAudio (Écouter), Enrichissement (suivi du VLM)
     ├── pages/           Dépôt, Cours, Quiz, Flashcards ; accueil/ (landing, dégradé WebGL, démos, textes)
     └── styles/          maquettes.css (copie de la maquette D2), app.css (états réels de l'API),
                          depot.css (maquette depot.html), accueil.css (landing, classes v-*)
@@ -145,8 +163,23 @@ scripts/scoper_accueil.py  régénère accueil.css depuis la maquette
 
 `types.ts` est maintenu à la main : toute évolution de `schemas/models.py` ou `api/models.py` doit y être reportée.
 
+## Taille du bundle (T1 #25)
+
+Code splitting : la landing (`pages/accueil/`, dégradé WebGL et démos) est chargée à la demande par
+`React.lazy` (`App.tsx`), et KaTeX (avec sa feuille de style) par un `import()` dynamique au premier rendu d'une
+formule (`components/TexteRiche.tsx`). `npm run build` ne produit plus d'avertissement : ~296 Ko pour le bundle
+principal, KaTeX (~259 Ko) à part, au lieu de 529 Ko (mesure de la campagne T1 du 2026-12-10).
+
 ## Limites connues
 
 - Le rendu PNG des slides n'existe que pour les cours ingérés avec rendu (dépôt en mode `rapide` ou `complet`) :
-  le cours d'exemple et le mode `texte` gardent l'affichage texte de la slide.
-- « Écouter » (lecture audio, A7) est affiché mais désactivé.
+  le cours d'exemple et le mode `texte` gardent l'affichage texte de la slide. Un PPTX n'a de rendu que si
+  LibreOffice ou PowerPoint est installé sur la machine de l'API.
+- « Écouter » demande les voix Piper dans `models/piper/` (commande dans le [README](../README.md#modèles-locaux)) ;
+  sans elles, le bouton affiche l'erreur 503 de l'API.
+- Le Q&A sourcé demande bge-m3 et le reranker, téléchargés **avant** de lancer l'API (elle ne les télécharge
+  pas) ; sinon le cours déposé est « prêt, mais pas indexé » et le chat affiche le message de repli.
+- Les explications, réponses et quiz passent par le LLM local sur CPU : de 40 s à quelques minutes
+  (voir « LLM local lent et streaming »).
+- Les cours récents (`localStorage`) pointent vers l'API : un cours supprimé de `data/processed/` n'est plus
+  rouvrable et doit être redéposé.

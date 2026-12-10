@@ -150,12 +150,23 @@ Qdrant local ne s'ouvre que dans un seul processus : l'API indexe donc avec le `
 agent Q&A (`api.graphe.indexer_cours_depose`), jamais `python -m rag.index` à côté. Après une indexation
 réussie, un Q&A marqué indisponible (index vide) est réactivé. Si bge-m3 n'est pas installé (ou
 `API_QA=bouchon`), le cours est quand même `pret`, avec `indexe=false` et un `avertissement` :
-explication, quiz et ressources marchent, pas le Q&A sourcé. Le premier dépôt avec bge-m3 absent
-mais internet disponible déclenche son téléchargement (~2,3 Go, une seule fois).
+explication, quiz et ressources marchent, pas le Q&A sourcé.
+
+**L'API ne télécharge jamais bge-m3 ni le reranker**, même avec internet : `agents/llm.py`, importé
+par `api/main.py` avant `huggingface_hub`, force `HF_HUB_OFFLINE=1`, et tout chargement absent du cache
+échoue (`LocalEntryNotFoundError`, vérifié dans le processus de l'API). Les télécharger **avant** de lancer
+l'API (une seule fois, ~2,3 Go chacun, dans le cache Hugging Face ; commande du
+[README](../README.md#modèles-locaux)) :
+
+```powershell
+python -c "from sentence_transformers import SentenceTransformer, CrossEncoder; SentenceTransformer('BAAI/bge-m3'); CrossEncoder('BAAI/bge-reranker-v2-m3')"
+```
+
+Puis redémarrer l'API et redéposer les cours déposés sans index.
 
 `API_INGESTION` (`.env`) : `rapide` (défaut), `texte` (texte seul) ou `complet` (`ingestion.ingest` :
 + VLM H2 et H3 par LLM, plusieurs minutes). Temps mesurés sur CPU en mode `rapide` : PDF texte de
-32 slides ≈ 2 s ; PDF scanné de 8 slides (OCR) ≈ 18 s ; indexation : selon bge-m3.
+32 slides ≈ 2 s ; PDF scanné de 8 slides (OCR) ≈ 18 s ; indexation : selon bge-m3 (déjà téléchargé).
 
 ### Enrichissement VLM des cours scannés (`API_VLM`)
 
