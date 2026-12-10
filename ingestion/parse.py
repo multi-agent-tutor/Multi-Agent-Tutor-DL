@@ -137,12 +137,35 @@ def _chemin_relatif(path: Path) -> str:
         return path.resolve().as_posix()
 
 
+_TITRES_GENERIQUES = re.compile(
+    r"^(untitled|sans titre|document\s*\d*|présentation( powerpoint)?|powerpoint presentation|presentation\d*"
+    r"|diapositive\s*\d*|slide\s*\d*|titre|title|new document|nouveau document)$", re.I)
+# Noms produits par un scanner ou un appareil : « KM_C454e-20150908074708 », « Scan_0001 », « IMG_1234 »…
+_TITRES_MACHINE = re.compile(r"^(km_|scan|img|dsc|doc|xerox|canon|brother|epson|hp|ricoh)[\w-]*$|\d{8,}", re.I)
+
+
+def titre_plausible(titre: str) -> bool:
+    """Vrai si ``titre`` ressemble à un vrai titre (pas un nom de fichier, de scanner ou un titre générique)."""
+    t = titre.strip()
+    if len(t) < 3 or _TITRES_GENERIQUES.match(t) or _TITRES_MACHINE.search(t):
+        return False
+    if " " not in t and re.search(r"[\d_-]", t):
+        return False  # un seul « mot » avec chiffres ou séparateurs : nom de fichier (ASR2, intro-cn-Ch01)
+    return len(re.findall(r"[A-Za-zÀ-ÿ]{3,}", t)) >= 1
+
+
 def _titre_metadonnees(titre: str | None) -> str:
-    """Nettoyer un titre de métadonnées (« Microsoft PowerPoint - x.pptx » → « x »)."""
-    t = (titre or "").strip()
+    """Nettoyer un titre de métadonnées (« Microsoft PowerPoint - x.pptx » → « x ») ; vide s'il n'est pas plausible."""
+    t = re.sub(r"\s+", " ", (titre or "")).strip()
     t = re.sub(r"^Microsoft (PowerPoint|Word) - ", "", t)
     t = re.sub(r"\.(pptx?|pdf|docx?)$", "", t, flags=re.I)
-    return "" if t.lower() in {"", "untitled", "présentation powerpoint", "powerpoint presentation"} else t
+    return t if titre_plausible(t) else ""
+
+
+def _titre_depuis_id(course_id: str) -> str:
+    """Dernier recours : « maths_matrices_scan_uiowa_en » → « Maths matrices scan uiowa »."""
+    mots = re.sub(r"_(fr|en|ar)$", "", course_id).replace("_", " ").strip()
+    return mots[:1].upper() + mots[1:] if mots else course_id
 
 
 # --------------------------------------------------------------------------- nettoyage du texte
@@ -215,7 +238,8 @@ def _moteur_rapidocr():
     return RapidOCR()
 
 
-def _ocr_rapidocr(pix: pymupdf.Pixmap) -> str:
+def _ocr_rapidocr(pix: pymupdf.Pixmap) -> tuple[str, float | None]:
+    """Texte reconnu et score de confiance moyen des boîtes (``None`` si rien n'est reconnu)."""
     import numpy as np
 
     if pix.alpha or pix.n != 3:
@@ -223,7 +247,8 @@ def _ocr_rapidocr(pix: pymupdf.Pixmap) -> str:
     image = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.h, pix.w, 3)
     resultats, _ = _moteur_rapidocr()(image)
     if not resultats:
-        return ""
+        return "", None
+    confiance = sum(float(r[2]) for r in resultats) / len(resultats)
     # Regrouper les boîtes en lignes (même bande verticale), puis lire de gauche à droite.
     boites = []
     for boite, texte, _score in resultats:
@@ -237,29 +262,77 @@ def _ocr_rapidocr(pix: pymupdf.Pixmap) -> str:
             lignes.append([])
             y_courant, hauteur = y, h
         lignes[-1].append((x, texte))
-    return "\n".join(" ".join(t for _, t in sorted(ligne)) for ligne in lignes)
+    return "\n".join(" ".join(t for _, t in sorted(ligne)) for ligne in lignes), confiance
+
+
+_LANGUES_TESSERACT = {"fr": ["fra", "eng"], "en": ["eng"], "ar": ["ara", "eng"], "mixte": ["fra", "eng"]}
+
+
+@lru_cache(maxsize=1)
+def langues_tesseract() -> frozenset[str]:
+    """Langues réellement installées (fichiers ``*.traineddata``), d'après ``tesseract --list-langs``."""
+    exe = _tesseract()
+    if not exe:
+        return frozenset()
+    if "TESSDATA_PREFIX" not in os.environ and (Path(exe).parent / "tessdata").is_dir():
+        os.environ["TESSDATA_PREFIX"] = str(Path(exe).parent / "tessdata")
+    try:
+        sortie = subprocess.run([exe, "--list-langs"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning("tesseract --list-langs impossible : %s", e)
+        return frozenset()
+    # La première ligne est un en-tête (« List of available languages in "…" (3): »).
+    return frozenset(l.strip() for l in (sortie.stdout + sortie.stderr).splitlines()[1:]
+                     if re.fullmatch(r"[a-z_]{3,}", l.strip()))
+
+
+@lru_cache(maxsize=8)
+def _langues_ocr(langue: str) -> str | None:
+    """Chaîne de langues Tesseract (« fra+eng ») limitée à celles installées ; ``None`` si aucune."""
+    voulues = _LANGUES_TESSERACT.get(langue, ["fra", "eng"])
+    dispo = langues_tesseract()
+    retenues = [l for l in voulues if l in dispo]
+    manquantes = [l for l in voulues if l not in dispo]
+    if manquantes:
+        log.warning("Tesseract : langue(s) %s absente(s) (%s.traineddata), OCR en %s. Installer le pack de "
+                    "langue (installeur UB-Mannheim, ou fichier tessdata dans %s) ou OCR_BACKEND=rapidocr.",
+                    "+".join(manquantes), manquantes[0], "+".join(retenues) or "RapidOCR",
+                    os.environ.get("TESSDATA_PREFIX", "le dossier tessdata"))
+    return "+".join(retenues) or None
 
 
 def _ocr_tesseract(page: pymupdf.Page, langue: str) -> str:
-    exe = _tesseract()
-    if exe and "TESSDATA_PREFIX" not in os.environ:
-        os.environ["TESSDATA_PREFIX"] = str(Path(exe).parent / "tessdata")
-    langues = {"fr": "fra+eng", "en": "eng", "ar": "ara+eng"}.get(langue, "fra+eng")
+    langues = _langues_ocr(langue)
+    if langues is None:
+        raise RuntimeError("aucune langue Tesseract utilisable")
     tp = page.get_textpage_ocr(language=langues, dpi=300, full=True)
     return page.get_text("text", textpage=tp)
 
 
-def ocr_page(page: pymupdf.Page, langue: str = "fr") -> str:
-    """Texte OCR d'une page PyMuPDF ; chaîne vide si l'OCR est désactivé ou échoue."""
+def ocr_page_detail(page: pymupdf.Page, langue: str = "fr") -> tuple[str, float | None]:
+    """Texte OCR d'une page et confiance moyenne (RapidOCR seulement, ``None`` pour Tesseract).
+
+    Chaîne vide si l'OCR est désactivé ou échoue. Tesseract en échec (langue absente,
+    tessdata introuvable…) : repli sur RapidOCR.
+    """
     backend = backend_ocr()
-    try:
-        if backend == "tesseract":
-            return _ocr_tesseract(page, langue)
-        if backend == "rapidocr":
+    if backend == "tesseract":
+        try:
+            return _ocr_tesseract(page, langue), None
+        except Exception as e:  # noqa: BLE001 - l'OCR ne doit jamais bloquer l'ingestion
+            log.warning("Tesseract en échec sur la page %d (%s) : repli sur RapidOCR", page.number + 1, e)
+            backend = "rapidocr"
+    if backend == "rapidocr":
+        try:
             return _ocr_rapidocr(page.get_pixmap(dpi=200))
-    except Exception as e:  # noqa: BLE001 - l'OCR ne doit jamais bloquer l'ingestion
-        log.warning("OCR %s en échec sur la page %d : %s", backend, page.number + 1, e)
-    return ""
+        except Exception as e:  # noqa: BLE001
+            log.warning("RapidOCR en échec sur la page %d : %s", page.number + 1, e)
+    return "", None
+
+
+def ocr_page(page: pymupdf.Page, langue: str = "fr") -> str:
+    """Texte OCR d'une page PyMuPDF (voir ``ocr_page_detail``)."""
+    return ocr_page_detail(page, langue)[0]
 
 
 # --------------------------------------------------------------------------- images
@@ -366,16 +439,45 @@ def _parser_pdf(doc: pymupdf.Document, dossier: Path, *, rendu: bool, ocr: bool,
     return slides
 
 
+_MOT_PLAUSIBLE = re.compile(r"^(?:[A-Za-zÀ-ÿ][a-zà-ÿ'’-]{1,19}|[A-Z]{2,6}|[A-Za-z]|\d+(?:[.,]\d+)?|[=+×<>≤≥∑∫-])$")
+SEUIL_OCR_FIABLE = 0.5       # part de mots plausibles d'une page : en dessous, OCR peu fiable (manuscrit, bruit)
+SEUIL_CONFIANCE_OCR = 0.85   # confiance moyenne RapidOCR : imprimé ≥ 0,90, manuscrit ≈ 0,73
+
+
+def plausibilite(texte: str) -> float:
+    """Part des « mots » qui ressemblent à de vrais mots (ou nombres, symboles simples), entre 0 et 1.
+
+    Le texte imprimé bien lu donne 0,7 à 0,8 ; l'OCR d'une écriture manuscrite 0,25 à 0,5
+    (« MaticesGd », « ectreSContined) »).
+    """
+    jetons = [j.strip("()[]{}\"'«»“”.,;:!?·•") for j in texte.split()]
+    jetons = [j for j in jetons if j]
+    return sum(bool(_MOT_PLAUSIBLE.match(j)) for j in jetons) / len(jetons) if jetons else 0.0
+
+
 def _appliquer_ocr(brute: _SlideBrute, page: pymupdf.Page, langue: str) -> None:
-    """Remplacer le texte de la slide par l'OCR s'il apporte nettement plus de mots."""
+    """Remplacer le texte de la slide par l'OCR s'il apporte nettement plus de mots.
+
+    OCR peu fiable (manuscrit) : le texte reconnu n'est pas utilisé (du texte faux pollue les concepts H3,
+    le RAG et les réponses), et la slide est marquée ``ocr=True`` pour que le VLM (H2) la décrive.
+    """
     actuel = _nb_mots("\n".join(brute.lignes))
-    lignes = _nettoyer_lignes(ocr_page(page, langue))
+    texte, confiance = ocr_page_detail(page, langue)
+    lignes = _nettoyer_lignes(texte)
+    score = plausibilite("\n".join(lignes))
+    fiable = score >= SEUIL_OCR_FIABLE and (confiance is None or confiance >= SEUIL_CONFIANCE_OCR)
+    if lignes and not fiable:
+        log.info("OCR peu fiable page %d (plausibilité %.2f, confiance %s) : texte écarté, à décrire par le VLM",
+                 page.number + 1, score, f"{confiance:.2f}" if confiance is not None else "?")
+        brute.ocr = True
+        return
     trouve = _nb_mots("\n".join(lignes))
     if trouve >= MIN_MOTS and trouve > actuel * 1.3:
         brute.lignes = lignes
         brute.ocr = True
-        if not brute.titre:
-            brute.titre = next((l for l in lignes[:2] if len(l) <= 80 and _nb_mots(l) >= 1), "")
+        if not brute.titre and fiable:
+            brute.titre = next((l for l in lignes[:2] if len(l) <= 80 and _nb_mots(l) >= 1
+                                and titre_plausible(l)), "")
 
 
 # --------------------------------------------------------------------------- PPTX
@@ -595,8 +697,11 @@ def parse_course(path: Path | str, course_id: str | None = None, *,
 
     _retirer_lignes_repetees(brutes)
     texte_total = "\n".join(l for b in brutes for l in b.lignes)
-    titre = (inventaire.get("titre") or titre_doc or next((b.titre for b in brutes if b.titre), "")
-             or course_id).strip()
+    # Titre du cours : inventaire C1/G2, métadonnées plausibles, premier titre de slide plausible
+    # (jamais un titre lu par un OCR peu fiable), sinon le nom du fichier mis en forme.
+    titre = (inventaire.get("titre") or titre_doc
+             or next((b.titre for b in brutes if b.titre and titre_plausible(b.titre)), "")
+             or _titre_depuis_id(course_id)).strip()
     source_url = inventaire.get("source", "").strip()
 
     slides = [
