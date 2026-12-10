@@ -4,6 +4,7 @@ import { api, ErreurApi, estAnnulation, lireReponseAgent, urlImageSlide } from "
 import { cleExplication, lireCache, suivreExplication } from "../explications";
 import { Attente, Erreur } from "../components/Attente";
 import { Icone } from "../components/Icones";
+import { LectureAudio } from "../components/LectureAudio";
 import { Mascotte, type EtatMascotte } from "../components/Mascotte";
 import { Citation, Formule, sansCitations, TexteEnLigne, TexteRiche } from "../components/TexteRiche";
 import { useLangue, type CleTexte } from "../i18n";
@@ -501,10 +502,13 @@ function Explication({
           <Icone nom="quiz" />
           <span>{t("tester")}</span>
         </button>
-        <button type="button" className="bouton" disabled title={t("ecouter-bientot")}>
-          <Icone nom="son" />
-          <span>{t("ecouter")}</span>
-        </button>
+        <LectureAudio
+          courseId={cours.id}
+          numero={slide.numero}
+          niveau={niveau}
+          langue={langue}
+          pret={etat.statut === "pret" && !indisponible && !!etat.texte}
+        />
         <button
           type="button"
           className="bouton discret"

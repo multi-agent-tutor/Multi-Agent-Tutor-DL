@@ -250,6 +250,11 @@ export const api = {
     return (await requete(`/flashcards/export?${qs({ course_id: courseId, user })}`)).blob();
   },
 
+  /** GET /slide/{id}/audio : explication lue par Piper TTS (WAV, 100 % local, A7). */
+  async audio(courseId: string, numero: number, niveau: Niveau, langue: LangueUI, signal?: AbortSignal): Promise<Blob> {
+    return (await requete(`/slide/${slideId(courseId, numero)}/audio?${qs({ niveau, langue })}`, { signal })).blob();
+  },
+
   ressources: (courseId: string, numero: number, niveau: Niveau, langue: LangueUI, signal?: AbortSignal) =>
     json<Ressource[]>(`/resources?${qs({ slide_id: slideId(courseId, numero), niveau, langue })}`, { signal }),
 };

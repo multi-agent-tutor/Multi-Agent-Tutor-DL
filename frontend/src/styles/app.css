@@ -120,3 +120,13 @@
 .sans-cours h1 { font-size: 27px; }
 .sans-cours p { margin: 0; color: var(--marine-2); max-width: 52ch; }
 .sans-cours .actions { justify-content: center; border: 0; padding: 0; }
+
+/* Bouton « Écouter » (A7) : rond d'attente pendant la synthèse Piper, message d'erreur sous les actions. */
+.rond-attente {
+  width: 14px; height: 14px; flex: none; border-radius: 50%;
+  border: 2px solid currentColor; border-inline-end-color: transparent;
+  animation: rond-tourne 700ms linear infinite;
+}
+@keyframes rond-tourne { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .rond-attente { animation-duration: 2s; } }
+.erreur-audio { flex-basis: 100%; margin: 0; font-size: .875rem; color: var(--marine-2); font-weight: 600; }
