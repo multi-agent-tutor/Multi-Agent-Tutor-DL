@@ -264,6 +264,99 @@ _RAG = _Rag()
 _VERROU_INDEX = threading.Lock()
 
 
+# --------------------------------------------------------------------------- Q&A léger multilingue
+
+_MOTS_FR = {"le", "la", "les", "des", "du", "de", "un", "une", "est", "sont", "quoi", "que", "qu", "quel", "quelle",
+            "quels", "quelles", "pourquoi", "comment", "sert", "servent", "dans", "avec", "pour", "sur", "ce", "cette",
+            "ça", "c'est", "qu'est", "à", "au", "aux", "et", "ou", "il", "elle", "on", "fait", "faire", "veut", "dire"}
+_MOTS_EN = {"the", "a", "an", "what", "why", "how", "which", "who", "does", "do", "is", "are", "of", "in", "to", "for",
+            "on", "with", "and", "or", "it", "this", "that", "mean", "means", "used", "use", "can", "between"}
+NOMS_LANGUES = {"fr": "French", "en": "English", "ar": "Arabic"}
+
+
+def langue_question(question: str) -> str | None:
+    """Langue probable d'une question courte (``fr`` / ``en``), ``None`` si indécis.
+
+    ``ingestion.parse.detecter_langue`` vise des slides entières et ne conclut pas sur une phrase.
+    """
+    texte = question.lower().replace("’", "'")
+    mots = re.findall(r"[a-zà-öø-ÿ']+", texte)
+    fr = sum(m in _MOTS_FR or m.split("'")[0] in ("qu", "c", "l", "d", "s") for m in mots)
+    fr += sum(c in "éèêàùçôîâ" for c in texte) and 1
+    en = sum(m in _MOTS_EN for m in mots)
+    if fr == en:
+        return None
+    return "fr" if fr > en else "en"
+
+
+class RechercheMultilingue:
+    """Recherche du Q&A léger pour une question posée dans une autre langue que le cours.
+
+    Le reranker léger (``agents.tuteur.MotsClesReranker``) compare des mots-clés : « température »
+    ne trouve pas « temperature », et une question en français sur un cours en anglais était
+    refusée (« pas dans le cours »). La question est donc traduite par le LLM local dans la langue
+    du cours **pour la recherche seulement** ; l'agent Q&A répond toujours à la question d'origine.
+    Sans LLM, ou si la langue est la même ou indécise, la recherche reçoit la question telle quelle.
+    """
+
+    def __init__(self, recherche: Any, traduire: Any = None) -> None:
+        self.recherche = recherche
+        self.traduire = traduire or traduire_question
+        self._cache: dict[tuple[str, str], str] = {}
+
+    def __getattr__(self, nom: str) -> Any:
+        return getattr(self.__dict__["recherche"], nom)
+
+    def requete(self, question: str, course_id: str | None) -> str:
+        cours = qz.charger_cours(course_id) if course_id else None
+        cible = cours.langue if cours is not None else None
+        source = langue_question(question)
+        if cible not in NOMS_LANGUES or source is None or source == cible:
+            return question
+        cle = (question, cible)
+        if cle not in self._cache:
+            try:
+                traduite = self.traduire(question, cible).strip().strip('"«» ')
+            except Exception as e:  # noqa: BLE001 — LLM indisponible : recherche sur la question d'origine
+                log.info("traduction de la question impossible (%r) : recherche sans traduction", e)
+                return question
+            self._cache[cle] = traduite or question
+            log.info("Q&A : question %s traduite en %s pour la recherche : %r", source, cible, self._cache[cle])
+        return self._cache[cle]
+
+    def rechercher(self, requete: str, course_id: str | None = None, k: int | None = None) -> list:
+        traduite = self.requete(requete, course_id)
+        hits = self.recherche.rechercher(traduite, course_id=course_id, k=k)
+        if traduite != requete:  # meilleur score des deux requêtes : une traduction ratée ne coûte rien
+            meilleurs = {h.chunk.id: h for h in hits}
+            for h in self.recherche.rechercher(requete, course_id=course_id, k=k):
+                if h.chunk.id not in meilleurs or h.score > meilleurs[h.chunk.id].score:
+                    meilleurs[h.chunk.id] = h
+            hits = sorted(meilleurs.values(), key=lambda h: -h.score)[: k or len(meilleurs)]
+        return hits
+
+
+def traduire_question(question: str, langue: str) -> str:
+    """Requête de recherche dans la langue du cours, par le LLM local (quelques secondes sur CPU).
+
+    Des mots-clés techniques plutôt qu'une phrase : le reranker léger note la part des mots de la
+    requête présents dans une slide, et une traduction mot à mot (« What is the purpose of… »)
+    ajoute des mots génériques absents des slides, ce qui fait baisser le score de la bonne slide.
+    """
+    from agents import llm
+
+    systeme = (f"You turn a student's question into a short {NOMS_LANGUES[langue]} search query for course slides.\n"
+               "Rules: translate every technical term of the question and keep acronyms as they are (LLM, CNN, "
+               "top-p). Add nothing that is not in the question. No question words, no generic words (purpose, "
+               "role, use, metric, meaning, definition). Answer with the query only.\n"
+               "Examples:\n"
+               "À quoi sert la température dans un LLM ? -> temperature LLM\n"
+               "Qu'est-ce que le top-p dans la génération de texte ? -> top-p text generation\n"
+               "Pourquoi utiliser le fine-tuning sur un modèle pré-entraîné ? -> fine-tuning pre-trained model")
+    sortie = llm.generer_texte(systeme, f"{question} ->", max_tokens=40).strip().splitlines()[0]
+    return sortie.split("->")[-1].strip()
+
+
 def construire_agent_qa() -> tuple[Agent, str]:
     """Agent Q&A (B3) protégé s'il existe et se construit, sinon un bouchon ; renvoie ``(agent, origine)``.
 
@@ -283,6 +376,7 @@ def construire_agent_qa() -> tuple[Agent, str]:
             from agents.tuteur import SEUIL_QA_LEGER, SEUIL_SANS_REFUS_LEGER
 
             store, recherche = _recherche_legere(store_mod, rerank, search)
+            recherche = RechercheMultilingue(recherche)
             agent = qa.AgentQA(recherche, seuil=SEUIL_QA_LEGER, seuil_sans_refus=SEUIL_SANS_REFUS_LEGER)
         else:
             store = store_mod.VectorStore(store_mod.BgeM3Embedder(), chemin=os.getenv("QDRANT_PATH", "qdrant_storage"))

@@ -486,3 +486,87 @@ def _exemple_json() -> str:
     from pathlib import Path
 
     return (Path(__file__).resolve().parent.parent / "schemas" / "exemples" / "exemple_cours.json").read_text(encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- Q&A léger multilingue
+
+
+@pytest.mark.parametrize(("question", "langue"), [
+    ("À quoi sert la température dans un LLM ?", "fr"),
+    ("Qu'est-ce que le top-p ?", "fr"),
+    ("Pourquoi faut-il ajuster les paramètres ?", "fr"),
+    ("What does temperature control?", "en"),
+    ("Why is prompt engineering important?", "en"),
+])
+def test_langue_question(question: str, langue: str) -> None:
+    assert tuteur.langue_question(question) == langue
+
+
+class _RechercheEspion:
+    def __init__(self, scores: dict[str, dict[int, float]] | None = None) -> None:
+        self.requetes: list[str] = []
+        self.scores = scores or {}
+
+    def rechercher(self, requete: str, course_id: str | None = None, k: int | None = None) -> list:
+        from schemas.models import Chunk, SearchHit
+
+        self.requetes.append(requete)
+        return [SearchHit(chunk=Chunk(id=f"c__s{n:03d}", course_id="c", numero=n, contenu="x", langue="en"), score=s)
+                for n, s in sorted(self.scores.get(requete, {}).items(), key=lambda x: -x[1])]
+
+
+def _cours_en(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agents import quiz as qz
+
+    exemple = qz.charger_cours(COURSE_ID)
+    anglais = exemple.model_copy(update={"id": "cours_en", "langue": "en"})
+    monkeypatch.setattr(qz, "charger_cours", lambda cid: anglais if cid == "cours_en" else exemple)
+
+
+def test_question_fr_sur_cours_en_traduite_pour_la_recherche(monkeypatch: pytest.MonkeyPatch) -> None:
+    _cours_en(monkeypatch)
+    espion, traductions = _RechercheEspion(), []
+    recherche = tuteur.RechercheMultilingue(espion, lambda q, l: traductions.append((q, l)) or "What is temperature used for?")
+    recherche.rechercher("À quoi sert la température ?", course_id="cours_en", k=5)
+    recherche.rechercher("À quoi sert la température ?", course_id="cours_en", k=5)
+    assert espion.requetes[::2] == ["What is temperature used for?"] * 2  # puis la question d'origine
+    assert traductions == [("À quoi sert la température ?", "en")]  # une seule traduction (cache)
+
+
+def test_meilleur_score_des_deux_requetes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Une traduction ratée ne fait pas perdre la slide que la question d'origine trouvait."""
+    _cours_en(monkeypatch)
+    espion = _RechercheEspion({"temperature metric": {3: 0.43, 4: 0.43},
+                               "À quoi sert la température ?": {3: 0.56, 6: 0.2}})
+    hits = tuteur.RechercheMultilingue(espion, lambda q, l: "temperature metric").rechercher(
+        "À quoi sert la température ?", course_id="cours_en", k=5)
+    assert [(h.chunk.numero, h.score) for h in hits] == [(3, 0.56), (4, 0.43), (6, 0.2)]
+
+
+def test_question_dans_la_langue_du_cours_non_traduite(monkeypatch: pytest.MonkeyPatch) -> None:
+    _cours_en(monkeypatch)
+    espion = _RechercheEspion()
+    recherche = tuteur.RechercheMultilingue(espion, lambda q, l: pytest.fail("aucune traduction attendue"))
+    recherche.rechercher("What does temperature control?", course_id="cours_en")
+    recherche.rechercher("Que minimise-t-on ?", course_id=COURSE_ID)  # cours en français
+    assert espion.requetes == ["What does temperature control?", "Que minimise-t-on ?"]
+
+
+def test_traduction_impossible_recherche_sur_la_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    _cours_en(monkeypatch)
+    espion = _RechercheEspion()
+
+    def panne(q: str, l: str) -> str:
+        raise llm.LLMIndisponible("pas de modèle")
+
+    tuteur.RechercheMultilingue(espion, panne).rechercher("À quoi sert la température ?", course_id="cours_en")
+    assert espion.requetes == ["À quoi sert la température ?"]
+
+
+def test_traduire_question_par_le_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+    vus = []
+    monkeypatch.setattr(llm, "generer_texte", lambda s, p, **k: vus.append(p) or "temperature LLM\n(note)")
+    assert tuteur.traduire_question("À quoi sert la température ?", "en") == "temperature LLM"
+    assert vus == ["À quoi sert la température ? ->"]
+    monkeypatch.setattr(llm, "generer_texte", lambda s, p, **k: "À quoi sert… -> top-p sampling")
+    assert tuteur.traduire_question("Qu'est-ce que le top-p ?", "en") == "top-p sampling"
