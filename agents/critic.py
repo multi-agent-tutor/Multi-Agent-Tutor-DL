@@ -370,7 +370,48 @@ def problemes_structure(qcm: QCM) -> list[str]:
         problemes.append("choix en double")
     if normaliser(qcm.question) in choix:
         problemes.append("la question est recopiée dans un choix")
+    # L'explication doit parler de la bonne réponse : « … l'économie » avec « Santé » attendue = QCM incohérent.
+    explication = f" {normaliser(qcm.explication or '')} "
+    if explication.strip():
+        designes = [i for i, c in enumerate(choix) if len(c) >= 3 and f" {c} " in explication]
+        if designes and qcm.bonne_reponse not in designes:
+            problemes.append("l'explication désigne un autre choix que la bonne réponse")
     return problemes
+
+
+class ConfirmationQCM(BaseModel):
+    """Seconde vérification, seulement si la réponse à l'aveugle diffère de la réponse attendue."""
+
+    justification: str = _texte(200, "Ce que dit la slide sur les deux réponses, en une phrase")
+    attendue_juste: bool = Field(description="La réponse attendue est juste d'après la slide")
+    autre_juste: bool = Field(description="L'autre réponse est juste elle aussi d'après la slide")
+
+
+SYSTEME_CONFIRMATION = (
+    "Tu vérifies une question à choix multiples sur une slide de cours, en t'appuyant uniquement sur la slide.\n"
+    "On te donne la réponse attendue et une autre réponse proposée. Règles :\n"
+    "- `justification` : d'abord, en une phrase courte, ce que la slide dit sur ces deux réponses.\n"
+    "- `attendue_juste` : vrai si la réponse attendue est correcte d'après la slide.\n"
+    "- `autre_juste` : vrai si l'autre réponse est correcte elle aussi (la question serait alors ambiguë).\n"
+    "- Sur une slide de code ou d'exemples, juge d'après ce que le code et ses sorties montrent.\n"
+    "- Les formules sont en LaTeX : lis-les comme des formules mathématiques."
+)
+
+
+def confirmer_qcm(prompt: str, attendue: str, autre: str) -> bool:
+    """Seconde vérification (#33) : le petit modèle se trompe parfois de lettre à l'aveugle, surtout sur
+    une slide de code. On lui montre alors la réponse attendue et la sienne : le QCM n'est gardé que si
+    l'attendue est juste **et** la sienne fausse (sinon question ambiguë ou fausse : rejet, comme avant).
+    Sans LLM ou sur une réponse invalide : rejet (prudence).
+    """
+    try:
+        c = llm.generer_structure(SYSTEME_CONFIRMATION,
+                                  f"{prompt}\n\nRéponse attendue : {attendue}\nAutre réponse proposée : {autre}",
+                                  ConfirmationQCM, max_tokens=TOKENS_QCM)
+        return bool(c.attendue_juste) and not bool(c.autre_juste)
+    except Exception as e:  # noqa: BLE001 — LLM indisponible, sortie invalide : on garde le rejet
+        log.info("critic quiz : seconde vérification impossible (%r), QCM rejeté", e)
+        return False
 
 
 def verifier_qcm(qcm: QCM, texte_slide: str = "") -> list[str]:
@@ -392,6 +433,9 @@ def verifier_qcm(qcm: QCM, texte_slide: str = "") -> list[str]:
         log.info("critic quiz : LLM indisponible, contrôle de structure seulement : %s", e)
         return []
     attendue = lettres[qcm.bonne_reponse]
+    if verdict.reponse != attendue and confirmer_qcm(prompt, attendue, verdict.reponse):
+        log.info("QCM gardé : seconde vérification, %s juste et %s fausse d'après la slide", attendue, verdict.reponse)
+        return problemes
     if verdict.reponse != attendue:
         motif = verdict.justification.strip()
         problemes.append(f"le Critic répond {verdict.reponse} et non {attendue}" + (f" : {motif}" if motif else ""))

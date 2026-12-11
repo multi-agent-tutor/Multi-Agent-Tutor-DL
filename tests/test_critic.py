@@ -262,6 +262,18 @@ def test_structure_qcm() -> None:
     assert cr.problemes_structure(_qcm(["A", "B", "B", "C"])) == ["choix en double"]
 
 
+def test_explication_incoherente_rejetee() -> None:
+    """Cas réel (cours Fine Tuning, slide 4) : bonne réponse « Santé », explication sur l'économie."""
+    qcm = QCM(question="Quelle application pourrait bénéficier des avancées en apprentissage automatique ?",
+              choix=["Éducation", "Transport", "Économie", "Santé"], bonne_reponse=3, source=_src(2),
+              explication="L'apprentissage automatique pourrait bénéficier de l'application dans l'économie.")
+    assert cr.problemes_structure(qcm) == ["l'explication désigne un autre choix que la bonne réponse"]
+    ok = qcm.model_copy(update={"explication": "La slide cite la santé, contrairement à l'économie."})
+    assert cr.problemes_structure(ok) == []
+    sans = qcm.model_copy(update={"explication": "C'est ce que dit la slide."})
+    assert cr.problemes_structure(sans) == []
+
+
 def test_verifier_qcm_avec_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     _imposer(monkeypatch, {"justification": "La slide parle de la MSE.", "reponse": "A"})
     assert cr.verifier_qcm(_qcm(), "MSE") == []
@@ -280,6 +292,49 @@ def test_verifier_qcm_ne_montre_pas_la_reponse_attendue(monkeypatch: pytest.Monk
     monkeypatch.setattr(llm, "generer_structure", generer)
     assert cr.verifier_qcm(_qcm(), "MSE") == []
     assert "indiquée" not in vus[0] and "A. " in vus[0]
+
+
+def _scenario_qcm(monkeypatch: pytest.MonkeyPatch, aveugle: str, confirmation: dict | None) -> list[str]:
+    """Réponse à l'aveugle, puis (si désaccord) seconde vérification ; renvoie les prompts vus."""
+    vus: list[str] = []
+
+    def generer(system: str, prompt: str, schema: type, **k: object):  # noqa: ANN202
+        vus.append(prompt)
+        if schema is cr.VerdictQCM:
+            return cr.VerdictQCM(justification="", reponse=aveugle)
+        if confirmation is None:
+            raise llm.LLMIndisponible("pas de LLM")
+        return cr.ConfirmationQCM(justification="", **confirmation)
+
+    monkeypatch.setattr(llm, "generer_structure", generer)
+    return vus
+
+
+def test_seconde_verification_garde_un_qcm_juste(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#33 : le Critic s'est trompé de lettre à l'aveugle (slide de code) ; confirmé, le QCM est gardé."""
+    vus = _scenario_qcm(monkeypatch, "C", {"attendue_juste": True, "autre_juste": False})
+    assert cr.verifier_qcm(_qcm(), "MSE") == []
+    assert len(vus) == 2 and "Réponse attendue : A" in vus[1] and "Autre réponse proposée : C" in vus[1]
+
+
+def test_seconde_verification_rejette_une_question_ambigue(monkeypatch: pytest.MonkeyPatch) -> None:
+    _scenario_qcm(monkeypatch, "C", {"attendue_juste": True, "autre_juste": True})
+    assert cr.verifier_qcm(_qcm(), "MSE") == ["le Critic répond C et non A"]
+
+
+def test_seconde_verification_rejette_une_reponse_fausse(monkeypatch: pytest.MonkeyPatch) -> None:
+    _scenario_qcm(monkeypatch, "C", {"attendue_juste": False, "autre_juste": True})
+    assert cr.verifier_qcm(_qcm(), "MSE") == ["le Critic répond C et non A"]
+
+
+def test_seconde_verification_sans_llm_rejette(monkeypatch: pytest.MonkeyPatch) -> None:
+    _scenario_qcm(monkeypatch, "C", None)
+    assert cr.verifier_qcm(_qcm(), "MSE") == ["le Critic répond C et non A"]
+
+
+def test_pas_de_seconde_verification_si_accord(monkeypatch: pytest.MonkeyPatch) -> None:
+    vus = _scenario_qcm(monkeypatch, "A", {"attendue_juste": False, "autre_juste": False})
+    assert cr.verifier_qcm(_qcm(), "MSE") == [] and len(vus) == 1
 
 
 def test_verifier_qcm_sans_llm_garde_la_structure(sans_llm: None) -> None:
