@@ -134,5 +134,61 @@
     "langue": "en",
     "concepts": ["CNN", "convolutional neural network", "self-attention", "deep learning", "regression"],
     "course_id": "dl_cnn_ntu_en"
+  },
+  {
+    "titre": "Softmax function, section Temperature (Wikipedia)",
+    "url": "https://en.wikipedia.org/wiki/Softmax_function",
+    "type": "article",
+    "langue": "en",
+    "concepts": ["temperature", "softmax", "probability", "randomness", "generate text"],
+    "course_id": "dl_fine_tuning_esprit_en"
+  },
+  {
+    "titre": "Top-p sampling (Wikipedia)",
+    "url": "https://en.wikipedia.org/wiki/Top-p_sampling",
+    "type": "article",
+    "langue": "en",
+    "concepts": ["top-p", "nucleus sampling", "sampling", "probability", "temperature"],
+    "course_id": "dl_fine_tuning_esprit_en"
+  },
+  {
+    "titre": "Ingénierie de prompt (Wikipédia)",
+    "url": "https://fr.wikipedia.org/wiki/Ing%C3%A9nierie_de_prompt",
+    "type": "article",
+    "langue": "fr",
+    "concepts": ["prompt engineering", "prompt", "language models", "LLM settings"],
+    "course_id": "dl_fine_tuning_esprit_en"
+  },
+  {
+    "titre": "Prompt engineering (Wikipedia)",
+    "url": "https://en.wikipedia.org/wiki/Prompt_engineering",
+    "type": "article",
+    "langue": "en",
+    "concepts": ["prompt engineering", "prompt", "few-shot", "chain of thought", "language models"],
+    "course_id": "dl_fine_tuning_esprit_en"
+  },
+  {
+    "titre": "Fine-tuning (deep learning) (Wikipedia)",
+    "url": "https://en.wikipedia.org/wiki/Fine-tuning_(deep_learning)",
+    "type": "article",
+    "langue": "en",
+    "concepts": ["fine-tuning", "fine tuning", "transfer learning", "pre-trained model", "LoRA"],
+    "course_id": "dl_fine_tuning_esprit_en"
+  },
+  {
+    "titre": "Large Language Models explained briefly (3Blue1Brown)",
+    "url": "https://www.youtube.com/watch?v=LPZh9BOjkQs",
+    "type": "video",
+    "langue": "en",
+    "concepts": ["language models", "LLM", "temperature", "generate text", "artificial intelligence"],
+    "course_id": "dl_fine_tuning_esprit_en"
+  },
+  {
+    "titre": "Intro to Large Language Models (Andrej Karpathy)",
+    "url": "https://www.youtube.com/watch?v=zjkBMFhNj_g",
+    "type": "video",
+    "langue": "en",
+    "concepts": ["language models", "LLM", "fine-tuning", "prompt engineering", "pre-trained model"],
+    "course_id": "dl_fine_tuning_esprit_en"
   }
 ]
